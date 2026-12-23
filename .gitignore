@@ -1,0 +1,4 @@
+atlas-terminal
+*.o
+*.swp
+*~

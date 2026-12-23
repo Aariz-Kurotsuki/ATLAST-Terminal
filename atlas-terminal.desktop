@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=ATLAS-Terminal
+GenericName=Terminal Emulator
+Comment=Lightweight kitty-style terminal emulator built on libvterm and GTK3
+Exec=atlas-terminal
+Icon=atlas-terminal
+Terminal=false
+Categories=System;TerminalEmulator;
+Keywords=terminal;shell;console;prompt;tty;mango;atlas;
+StartupNotify=true
+StartupWMClass=atlas-terminal
