@@ -37,9 +37,9 @@ rendered cell buffer, a scrollback ring and selection state.
   `on_activity` once, which drives the statusline resonance wave.
 - **Rendering:** Cairo/Pango draws rows, selection, cursor, cursor trail and the bell flash.
   Background alpha comes from the configured `opacity` so the whole surface stays RGBA.
-- **Cursor trail:** `on_key_press` records the typed cell before passing the character to
-  libvterm, so program cursor repaints (fish prompts/autosuggestions, etc.) never create trail
-  marks. A 28 ms timer runs only while a trail point is younger than 0.65 s, then stops, so idle
+- **Cursor trail:** `on_key_press` records the current cell before passing typed characters or
+  editing keys (Backspace, Delete, arrows, Home/End) to libvterm, so program cursor repaints
+  (fish prompts/autosuggestions, etc.) never create trail marks. A 28 ms timer runs only while a trail point is younger than 0.65 s, then stops, so idle
   CPU stays at zero. The trail is drawn as a thin fading underline (or hairline for bar cursors)
   and skips the live cursor cell, so it never reads as a second cursor. Disable with
   `cursor_trail = false`.

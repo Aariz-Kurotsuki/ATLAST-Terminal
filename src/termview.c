@@ -1613,6 +1613,21 @@ static gboolean on_key_press(GtkWidget *widget, GdkEventKey *ev, gpointer data) 
     if (vk != VTERM_KEY_NONE) {
         if (keyval == GDK_KEY_ISO_Left_Tab) mod |= VTERM_MOD_SHIFT;
         if (keyval == GDK_KEY_Tab && (mod & VTERM_MOD_SHIFT)) mod &= ~VTERM_MOD_SHIFT;
+        if (!(state & (GDK_CONTROL_MASK | GDK_MOD1_MASK))) {
+            switch (keyval) {
+                case GDK_KEY_BackSpace: case GDK_KEY_Delete:
+                case GDK_KEY_Left: case GDK_KEY_KP_Left:
+                case GDK_KEY_Right: case GDK_KEY_KP_Right:
+                case GDK_KEY_Up: case GDK_KEY_KP_Up:
+                case GDK_KEY_Down: case GDK_KEY_KP_Down:
+                case GDK_KEY_Home: case GDK_KEY_KP_Home:
+                case GDK_KEY_End: case GDK_KEY_KP_End:
+                    term_trail_push(t, t->cursor_row, t->cursor_col);
+                    break;
+                default:
+                    break;
+            }
+        }
         vterm_keyboard_key(t->vt, vk, mod);
         vterm_screen_flush_damage(t->screen);
         term_redraw(t);
