@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="atlas-terminal.svg" width="128" alt="ATLAS-Terminal logo"/>
+  <img src="icons/128x128/apps/atlas-terminal.png" width="128" alt="ATLAS-Terminal logo"/>
 </p>
 
 <h1 align="center">ATLAS-Terminal</h1>
@@ -86,7 +86,7 @@ src/main.c        window, tabs, splits, menus, statusline, HUD, theme CSS
 src/termview.c    libvterm screen, PTY I/O, rendering, selection, scrollback
 src/config.c      config parser and built-in themes
 src/*.h           shared structs and interfaces
-atlas-terminal.desktop / atlas-terminal.svg
+atlas-terminal.desktop / icons/     desktop entry and hicolor PNG icons (16-512 px)
 docs/             documentation and screenshot
 ```
 
