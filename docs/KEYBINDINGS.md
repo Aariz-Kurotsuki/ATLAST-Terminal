@@ -60,6 +60,13 @@ selections to stay clipboard-free until you press `Ctrl+Shift+C`.
 | `Ctrl+Shift+B` | Toggle the ATLAS statusline |
 | `F11` | Fullscreen |
 
+## Theme
+
+The menu button (☰) → **Theme** lists the built-in palettes (`atlas`, `dracula`, `catppuccin`,
+`nord`, `gruvbox`). Selecting one applies it live to every open ATLAS-Terminal window and saves
+it in the terminal config; it does not change Waybar, the desktop theme, or other applications.
+`Reload config` re-reads the config file, including `theme`.
+
 ## Notes
 
 Shortcuts listed above are reserved by the window and are not sent to the running program.

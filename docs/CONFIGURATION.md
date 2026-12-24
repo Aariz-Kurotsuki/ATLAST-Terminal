@@ -15,7 +15,7 @@ config silently falls back to defaults.
 | --- | --- | --- |
 | `font_family` | `Noto Sans Mono` | Any Pango font family |
 | `font_size` | `11` | Points |
-| `theme` | `mango` | `mango`, `dracula`, `catppuccin`, `nord`, `gruvbox` |
+| `theme` | `atlas` | `atlas`, `dracula`, `catppuccin`, `nord`, `gruvbox` |
 | `scrollback` | `5000` | Lines kept in history (`0` disables) |
 | `padding` | `10` | Inner padding in pixels |
 | `shell` | `$SHELL` | Shell for new tabs/splits/windows |
@@ -62,27 +62,20 @@ opacity = 0.72
 Changes can be applied to a running window from the menu → **Reload config** — theme, font,
 padding, statusline visibility and the other settings are re-applied to all open panes.
 
-## Themes and live sync
+## Themes
 
-The built-in themes (`mango`, `dracula`, `catppuccin`, `nord`, `gruvbox`) are always available.
-On a Mango desktop, ATLAS-Terminal additionally follows the active theme pipeline:
-
-- It reads the palette generated at `$XDG_CONFIG_HOME/foot/colors.ini`
-  (or `$XDG_CACHE_HOME`/fallback `~/.config-mango/foot/colors.ini`).
-- It watches that file and recolours every open window/tab as soon as it changes, so hover
-  previews in `mango-theme` update live.
-- `ATLAS_PALETTE=/path/to/colors.ini` overrides the palette location
-  (`MT_PALETTE` is accepted as a fallback).
-
-Explicit `background`/`foreground` overrides in the config win over both the built-in theme
-and the live palette.
+The built-in themes (`atlas`, `dracula`, `catppuccin`, `nord`, `gruvbox`) are always available.
+Switch them live from the menu → **Theme**; the choice applies to every open ATLAS-Terminal
+window and is saved as `theme = <name>` in this config file. It only affects ATLAS-Terminal —
+no desktop theme, Waybar, or other app is touched. A one-shot override is available with
+`--theme NAME`.
+Explicit `background`/`foreground` overrides in the config win over the built-in theme.
 
 ## Environment variables
 
 | Variable | Purpose |
 | --- | --- |
 | `ATLAS_CONFIG` | Config file path (overrides default; `MT_CONFIG` fallback) |
-| `ATLAS_PALETTE` | Live palette `colors.ini` path (overrides default; `MT_PALETTE` fallback) |
 
 ## CLI flags
 

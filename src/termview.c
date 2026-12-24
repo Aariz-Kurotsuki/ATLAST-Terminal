@@ -479,6 +479,32 @@ static void spawn_child(MtTerm *t, const char *cwd, char **argv) {
         setenv("COLORTERM", "truecolor", 1);
         setenv("TERM_PROGRAM", "atlas-terminal", 1);
         setenv("TERM_PROGRAM_VERSION", "0.1.0", 1);
+        /* Make user-installed tools (e.g. atfind) findable like in a normal terminal. */
+        const char *home = g_getenv("HOME");
+        if (home && *home) {
+            char *local_bin = g_build_filename(home, ".local", "bin", NULL);
+            const char *old_path = g_getenv("PATH");
+            if (old_path && *old_path) {
+                const char *p = old_path;
+                gboolean found = FALSE;
+                size_t llen = strlen(local_bin);
+                while (*p) {
+                    const char *colon = strchr(p, ':');
+                    size_t len = colon ? (size_t)(colon - p) : strlen(p);
+                    if (len == llen && !strncmp(p, local_bin, llen)) { found = TRUE; break; }
+                    if (!colon) break;
+                    p = colon + 1;
+                }
+                if (!found) {
+                    char *new_path = g_strdup_printf("%s:%s", local_bin, old_path);
+                    setenv("PATH", new_path, 1);
+                    g_free(new_path);
+                }
+            } else {
+                setenv("PATH", local_bin, 1);
+            }
+            g_free(local_bin);
+        }
         unsetenv("LINES");
         unsetenv("COLUMNS");
         long maxfd = sysconf(_SC_OPEN_MAX);

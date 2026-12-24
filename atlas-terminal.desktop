@@ -7,6 +7,6 @@ Exec=atlas-terminal
 Icon=atlas-terminal
 Terminal=false
 Categories=System;TerminalEmulator;
-Keywords=terminal;shell;console;prompt;tty;mango;atlas;
+Keywords=terminal;shell;console;prompt;tty;atlas;
 StartupNotify=true
 StartupWMClass=atlas-terminal

@@ -17,10 +17,10 @@ Builds are expected to be warning-free — treat warnings as bugs.
 1. **Light.** No new runtime dependencies (GTK3 + libvterm + Pango/Cairo only), no WebEngine,
    no GPU pipeline, no daemons. Idle CPU should be ~0%: timers do the minimum (the statusline
    ticks once a second and only filesystem probes are cached).
-2. **Fast.** Redraw only damaged regions; keep the event path allocation-light; debounce file
-   watches (90 ms) and animation frames (25 fps, stopped when idle).
+2. **Fast.** Redraw only damaged regions; keep the event path allocation-light; keep animation
+   frames at 25 fps and stop them when idle.
 3. **Safe.** Every file read, env lookup and timer callback must handle failure gracefully.
-   A missing config, bad palette, dead PTY or destroyed window must never crash or hang the
+   A missing config, dead PTY or destroyed window must never crash or hang the
    terminal — fall back to defaults and log with `g_warning` only when genuinely unexpected.
 4. **No blocking.** Never sleep, run a subprocess synchronously, or do heavy I/O on the main loop.
 
@@ -39,26 +39,24 @@ Useful checks:
 
 - **Select-copy:** `xdotool` drag/double-click/`ctrl+shift+a`, then read
   `DISPLAY=:99 xsel --clipboard --output`.
-- **Config fallback:** point `ATLAS_CONFIG` / `ATLAS_PALETTE` at non-existent files and confirm
+- **Config fallback:** point `ATLAS_CONFIG` at a non-existent file and confirm
   the window still opens.
-- **Live palette:** edit a copy of `colors.ini` and confirm the window recolours after a moment.
 - **Statusline/opacity:** `Ctrl+Shift+B`, `Ctrl+Shift+Up/Down`; the HUD and footer should appear
   and the wave should pulse during output.
-
-For Mango-specific checks (blur, live palette sync), a nested headless Mango session works:
-
-```sh
-XDG_RUNTIME_DIR=/tmp/mango-rt WLR_BACKENDS=headless WLR_RENDERER=gles2 \
-  mango -c minimal-config &
-```
+- **Status file:** run with `ATLAS_CACHE_DIR=/tmp/at` in a tab and check
+  `/tmp/at/atlas-terminal/status.json` exists, then disappears on exit.
+- **Theme menu:** open menu → **Theme**, pick `nord`; the colors and statusline update live,
+  `theme = nord` is written to the config (other lines preserved), and `status.json` reports
+  `"theme":"nord"`. Nothing outside the terminal config changes.
+- **Shell tools:** `atfind --version` should run from a new tab without path setup.
 
 ## Code map
 
 | File | Responsibility |
 | --- | --- |
-| `src/config.[ch]` | Config parsing, themes, live palette loader, env resolution |
+| `src/config.[ch]` | Config parsing, built-in themes, atomic theme save, env resolution |
 | `src/termview.[ch]` | `MtTerm`: PTY, libvterm, rendering, selection, scrollback, search |
-| `src/main.c` | Window chrome, tabs/splits, menus, shortcuts, statusline, HUD, CSS, palette watch |
+| `src/main.c` | Window chrome, tabs/splits, menus (including Theme), shortcuts, statusline, HUD, CSS, status file |
 | `atlas-terminal.svg` | Application icon (blue/black/white resonance star) |
 | `atlas-terminal.desktop` | Launcher entry |
 

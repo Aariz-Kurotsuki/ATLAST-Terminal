@@ -36,6 +36,6 @@ MtConfig *mt_config_load_from(const char *path);
 const char *mt_config_default_path(void);
 void mt_config_free(MtConfig *cfg);
 const MtTheme *mt_theme_lookup(const char *name);
-gboolean mt_theme_load_palette(MtTheme *theme);
+gboolean mt_config_save_theme(const char *theme_name);
 
 #endif

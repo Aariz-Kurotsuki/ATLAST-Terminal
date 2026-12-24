@@ -1,11 +1,16 @@
 #define _GNU_SOURCE
 #include <locale.h>
 #include <gtk/gtk.h>
+#include <glib/gstdio.h>
 #include <gdk/gdkkeysyms.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <math.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include "config.h"
 #include "termview.h"
 
@@ -46,6 +51,7 @@ struct MtWindow {
     char *status_last_cwd;
     char *status_branch_cache;
     char *status_theme_cache;
+    char *status_published;
     double pulse_phase;
     double pulse_intensity;
     GtkWidget *search_revealer;
@@ -55,7 +61,13 @@ struct MtWindow {
     MtTerm *active_term;
     GList *tabs;
     GtkWidget *menu_button;
+    GtkWidget *theme_buttons[5];
 };
+
+static const char *const THEME_NAMES[] = {
+    "atlas", "dracula", "catppuccin", "nord", "gruvbox"
+};
+#define THEME_COUNT ((int)(sizeof(THEME_NAMES) / sizeof(THEME_NAMES[0])))
 
 static void window_new_tab(MtWindow *win, const char *cwd, char **argv, gboolean focus);
 static void ensure_tab_term_valid(MtTab *tab);
@@ -68,6 +80,7 @@ static MtTab *window_active_tab(MtWindow *win);
 static void close_tab(MtWindow *win, MtTab *tab);
 static void update_tabbar_visibility(MtWindow *win);
 static void apply_config_to_window(MtWindow *win);
+static void update_theme_menu_labels(MtWindow *win);
 static void schedule_focus(MtTerm *term);
 static void search_update_label(MtWindow *win);
 static void install_css(const MtTheme *theme, double opacity);
@@ -75,6 +88,7 @@ static void window_adjust_opacity(MtWindow *win, double delta);
 static void window_toggle_statusline(MtWindow *win);
 static void resonance_trigger(MtWindow *win);
 static void statusline_update(MtWindow *win);
+static void status_clear_if_owner(void);
 static void hud_show(MtWindow *win, const char *text);
 
 static MtTab *tab_for_term(MtWindow *win, MtTerm *term) {
@@ -726,6 +740,61 @@ static void menu_reload_config(GtkButton *b, gpointer data) {
     cfg->theme = fresh->theme;
     g_free(fresh);
     apply_config_to_window(win);
+    g_clear_pointer(&win->status_theme_cache, g_free);
+    statusline_update(win);
+    update_theme_menu_labels(win);
+}
+
+static void update_theme_menu_labels(MtWindow *win) {
+    if (!win) return;
+    const char *cur = win->cfg && win->cfg->theme_name ? win->cfg->theme_name : "atlas";
+    for (int i = 0; i < THEME_COUNT; i++) {
+        GtkWidget *b = win->theme_buttons[i];
+        if (!b) continue;
+        gboolean active = g_ascii_strcasecmp(cur, THEME_NAMES[i]) == 0;
+        char *label = g_strdup_printf("%s %s", active ? "●" : "○", THEME_NAMES[i]);
+        gtk_button_set_label(GTK_BUTTON(b), label);
+        g_free(label);
+    }
+}
+
+static void apply_theme_choice(MtWindow *origin, const char *name) {
+    if (!origin || !origin->cfg || !name) return;
+    const char *canon = "atlas";
+    for (int i = 0; i < THEME_COUNT; i++) {
+        if (!g_ascii_strcasecmp(THEME_NAMES[i], name)) {
+            canon = THEME_NAMES[i];
+            break;
+        }
+    }
+    const MtTheme *base = mt_theme_lookup(canon);
+    mt_config_save_theme(canon);
+    GList *wins = origin->app ? gtk_application_get_windows(origin->app) : NULL;
+    for (GList *l = wins; l; l = l->next) {
+        MtWindow *w = g_object_get_data(G_OBJECT(l->data), "mt-window");
+        if (!w || !w->cfg) continue;
+        g_free(w->cfg->theme_name);
+        w->cfg->theme_name = g_strdup(canon);
+        w->cfg->theme = *base;
+        apply_config_to_window(w);
+        g_clear_pointer(&w->status_theme_cache, g_free);
+        statusline_update(w);
+        update_theme_menu_labels(w);
+    }
+    char *msg = g_strdup_printf("Theme: %s", canon);
+    hud_show(origin, msg);
+    g_free(msg);
+}
+
+static void menu_theme_selected(GtkButton *b, gpointer data) {
+    MtWindow *win = data;
+    const char *name = b ? g_object_get_data(G_OBJECT(b), "theme-name") : NULL;
+    if (!win || !name) return;
+    if (win->menu_button) {
+        GtkPopover *pop = gtk_menu_button_get_popover(GTK_MENU_BUTTON(win->menu_button));
+        if (pop) gtk_widget_hide(GTK_WIDGET(pop));
+    }
+    apply_theme_choice(win, name);
 }
 
 static void menu_close_pane(GtkButton *b, gpointer data) { (void)b; MtWindow *win = data; if (win->active_term) window_close_term(win, win->active_term); }
@@ -915,6 +984,18 @@ static void window_destroy_cb(GtkWidget *widget, gpointer data) {
     g_clear_pointer(&win->status_last_cwd, g_free);
     g_clear_pointer(&win->status_branch_cache, g_free);
     g_clear_pointer(&win->status_theme_cache, g_free);
+    g_clear_pointer(&win->status_published, g_free);
+    gboolean other_windows = FALSE;
+    if (win->app) {
+        for (GList *wl = gtk_application_get_windows(win->app); wl; wl = wl->next) {
+            if (wl->data == widget) continue;
+            if (g_object_get_data(G_OBJECT(wl->data), "mt-window")) {
+                other_windows = TRUE;
+                break;
+            }
+        }
+    }
+    if (!other_windows) status_clear_if_owner();
     GList *l = win->tabs;
     while (l) {
         MtTab *tab = l->data;
@@ -1113,27 +1194,137 @@ static char *status_git_branch(const char *cwd) {
 }
 
 static char *status_theme_label(MtWindow *win) {
-    const char *cache = g_getenv("XDG_CACHE_HOME");
-    char *dir = (cache && *cache)
-        ? g_build_filename(cache, "mango-theme", NULL)
-        : g_build_filename(g_get_home_dir(), ".cache-mango", "mango-theme", NULL);
-    char *theme_file = g_build_filename(dir, "theme", NULL);
-    char *mode_file = g_build_filename(dir, "mode", NULL);
-    char *theme = NULL, *mode = NULL;
-    if (!g_file_get_contents(theme_file, &theme, NULL, NULL)) { g_free(theme); theme = NULL; }
-    if (!g_file_get_contents(mode_file, &mode, NULL, NULL)) { g_free(mode); mode = NULL; }
-    char *out = NULL;
-    if (theme && *theme) {
-        g_strstrip(theme);
-        if (mode) g_strstrip(mode);
-        out = (mode && *mode) ? g_strdup_printf("%s/%s", theme, mode) : g_strdup(theme);
-    } else if (win && win->cfg && win->cfg->theme_name) {
-        out = g_strdup(win->cfg->theme_name);
-    } else {
-        out = g_strdup("atlas");
+    return g_strdup(win && win->cfg && win->cfg->theme_name ? win->cfg->theme_name : "atlas");
+}
+
+/* ---------- ATLAS constellation status (contract v1) ----------
+ * Publishes <cache>/atlas-terminal/status.json atomically, only when the
+ * published fields change, so an idle terminal does no repeated disk I/O. */
+
+static char *atlas_cache_root(void) {
+    const char *env = g_getenv("ATLAS_CACHE_DIR");
+    if (env && *env) return g_strdup(env);
+    env = g_getenv("XDG_CACHE_HOME");
+    if (env && *env) return g_strdup(env);
+    const char *home = g_getenv("HOME");
+    if (!home || !*home) home = g_get_home_dir();
+    return g_build_filename(home, ".cache", NULL);
+}
+
+static char *atlas_status_path(void) {
+    char *cache = atlas_cache_root();
+    char *dir = g_build_filename(cache, "atlas-terminal", NULL);
+    g_mkdir_with_parents(dir, 0755);
+    char *path = g_build_filename(dir, "status.json", NULL);
+    g_free(cache);
+    g_free(dir);
+    return path;
+}
+
+static void status_json_escape(GString *out, const char *s) {
+    if (!s) s = "";
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        switch (*p) {
+        case '"': g_string_append(out, "\\\""); break;
+        case '\\': g_string_append(out, "\\\\"); break;
+        case '\n': g_string_append(out, "\\n"); break;
+        case '\r': g_string_append(out, "\\r"); break;
+        case '\t': g_string_append(out, "\\t"); break;
+        default:
+            if (*p < 0x20) g_string_append_printf(out, "\\u%04x", *p);
+            else g_string_append_c(out, (char)*p);
+        }
     }
-    g_free(theme); g_free(mode); g_free(theme_file); g_free(mode_file); g_free(dir);
-    return out;
+}
+
+static guint status_window_count(MtWindow *win) {
+    if (!win || !win->app) return 1;
+    guint n = 0;
+    for (GList *l = gtk_application_get_windows(win->app); l; l = l->next) {
+        if (g_object_get_data(G_OBJECT(l->data), "mt-window")) n++;
+    }
+    return n ? n : 1;
+}
+
+static void status_publish(MtWindow *win, const char *cwd, const char *branch,
+                           const char *theme, double opacity) {
+    if (!win || !cwd) return;
+    guint windows = status_window_count(win);
+    char *key = g_strdup_printf("%s\n%s\n%s\n%.3f\n%u", cwd, branch ? branch : "",
+                                theme ? theme : "", opacity, windows);
+    if (g_strcmp0(key, win->status_published) == 0) {
+        g_free(key);
+        return;
+    }
+    g_free(win->status_published);
+    win->status_published = key;
+
+    GString *js = g_string_new("{\"node\":\"atlas-terminal\",\"contract\":1,\"version\":\"");
+    g_string_append(js, APP_VERSION);
+    g_string_append_printf(js,
+        "\",\"present\":true,\"pid\":%ld,\"updated\":%" G_GINT64_FORMAT
+        ",\"windows\":%u,\"cwd\":\"",
+        (long)getpid(), g_get_real_time() / G_USEC_PER_SEC, windows);
+    status_json_escape(js, cwd);
+    g_string_append(js, "\",\"branch\":");
+    if (branch && *branch) {
+        g_string_append_c(js, '"');
+        status_json_escape(js, branch);
+        g_string_append_c(js, '"');
+    } else {
+        g_string_append(js, "null");
+    }
+    g_string_append(js, ",\"theme\":\"");
+    status_json_escape(js, theme && *theme ? theme : "atlas");
+    g_string_append_printf(js, "\",\"opacity\":%.3f}\n", opacity);
+
+    char *path = atlas_status_path();
+    char *dir = g_path_get_dirname(path);
+    char *tmp = g_strdup_printf("%s/.status.json.tmp.%ld", dir, (long)getpid());
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (fd >= 0) {
+        int ok = 1;
+        size_t off = 0;
+        while (off < js->len) {
+            ssize_t w = write(fd, js->str + off, js->len - off);
+            if (w < 0) {
+                if (errno == EINTR) continue;
+                ok = 0;
+                break;
+            }
+            if (w == 0) { ok = 0; break; }
+            off += (size_t)w;
+        }
+        if (ok && fsync(fd) != 0) ok = 0;
+        if (close(fd) != 0) ok = 0;
+        if (ok) {
+            if (rename(tmp, path) == 0) {
+                int dfd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+                if (dfd >= 0) { fsync(dfd); close(dfd); }
+            } else {
+                unlink(tmp);
+            }
+        } else {
+            unlink(tmp);
+        }
+    }
+    g_free(tmp);
+    g_free(dir);
+    g_free(path);
+    g_string_free(js, TRUE);
+}
+
+/* Remove the shared file only if this process was its last writer. */
+static void status_clear_if_owner(void) {
+    char *path = atlas_status_path();
+    char *contents = NULL;
+    if (g_file_get_contents(path, &contents, NULL, NULL)) {
+        char needle[64];
+        g_snprintf(needle, sizeof needle, "\"pid\":%ld,", (long)getpid());
+        if (strstr(contents, needle)) unlink(path);
+        g_free(contents);
+    }
+    g_free(path);
 }
 
 static void statusline_update(MtWindow *win) {
@@ -1176,6 +1367,9 @@ static void statusline_update(MtWindow *win) {
         g_free(win->status_theme_cache);
         win->status_theme_cache = status_theme_label(win);
     }
+    status_publish(win, cwd, win->status_branch_cache,
+                   win->status_theme_cache ? win->status_theme_cache : "atlas",
+                   win->cfg ? win->cfg->opacity : 1.0);
     g_free(cwd);
 
     GDateTime *now = g_date_time_new_now_local();
@@ -1447,6 +1641,26 @@ void mt_build_window_ui(MtWindow *win, const char *cwd) {
     gtk_box_pack_start(GTK_BOX(pbox), accel_row("More transparent", "Ctrl+Shift+↓", G_CALLBACK(menu_more_transparent), win), FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(pbox), accel_row("Toggle statusline", "Ctrl+Shift+B", G_CALLBACK(menu_toggle_statusline), win), FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(pbox), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL), FALSE, FALSE, 4);
+    {
+        GtkWidget *theme_hdr = gtk_label_new(NULL);
+        gtk_label_set_markup(GTK_LABEL(theme_hdr), "<b>Theme</b>");
+        gtk_widget_set_halign(theme_hdr, GTK_ALIGN_START);
+        gtk_widget_set_margin_start(theme_hdr, 8);
+        gtk_widget_set_margin_top(theme_hdr, 3);
+        gtk_box_pack_start(GTK_BOX(pbox), theme_hdr, FALSE, FALSE, 0);
+        for (int i = 0; i < THEME_COUNT; i++) {
+            GtkWidget *tb = gtk_button_new_with_label(THEME_NAMES[i]);
+            gtk_button_set_relief(GTK_BUTTON(tb), GTK_RELIEF_NONE);
+            gtk_widget_set_halign(tb, GTK_ALIGN_START);
+            gtk_widget_set_margin_start(tb, 8);
+            g_object_set_data(G_OBJECT(tb), "theme-name", (gpointer)THEME_NAMES[i]);
+            g_signal_connect(tb, "clicked", G_CALLBACK(menu_theme_selected), win);
+            gtk_box_pack_start(GTK_BOX(pbox), tb, FALSE, FALSE, 0);
+            win->theme_buttons[i] = tb;
+        }
+        update_theme_menu_labels(win);
+    }
+    gtk_box_pack_start(GTK_BOX(pbox), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL), FALSE, FALSE, 4);
     gtk_box_pack_start(GTK_BOX(pbox), accel_row("Reload config", "", G_CALLBACK(menu_reload_config), win), FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(pbox), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL), FALSE, FALSE, 4);
     gtk_box_pack_start(GTK_BOX(pbox), accel_row("Fullscreen", "F11", G_CALLBACK(menu_fullscreen), win), FALSE, FALSE, 0);
@@ -1520,80 +1734,6 @@ typedef struct {
     char *config_path;
 } CliOptions;
 
-
-static guint palette_timer = 0;
-static char *palette_basename = NULL;
-
-static gboolean palette_reload_cb(gpointer data) {
-    GtkApplication *app = data;
-    palette_timer = 0;
-    for (GList *l = gtk_application_get_windows(app); l; l = l->next) {
-        MtWindow *win = g_object_get_data(G_OBJECT(l->data), "mt-window");
-        if (!win || !win->cfg) continue;
-        if (mt_theme_load_palette(&win->cfg->theme)) {
-            install_css(&win->cfg->theme, win->cfg->opacity);
-            apply_config_to_window(win);
-            statusline_update(win);
-        }
-    }
-    return G_SOURCE_REMOVE;
-}
-
-static void palette_monitor_cb(GFileMonitor *mon, GFile *file, GFile *other,
-                               GFileMonitorEvent event, gpointer data) {
-    (void)mon; (void)other; (void)event;
-    const char *name = file ? g_file_get_basename(file) : NULL;
-    if (name && palette_basename && strcmp(name, palette_basename) != 0) {
-        g_free((gpointer)name);
-        return;
-    }
-    g_free((gpointer)name);
-    if (!palette_timer)
-        palette_timer = g_timeout_add(90, palette_reload_cb, data);
-}
-
-static void setup_palette_monitor(GtkApplication *app) {
-    static GFileMonitor *monitors[2] = {0};
-    static gboolean done = FALSE;
-    if (done) return;
-    done = TRUE;
-    char *dirs[2] = {0};
-    const char *env = g_getenv("ATLAS_PALETTE");
-    if (!env || !*env) env = g_getenv("MT_PALETTE");
-    palette_basename = g_strdup(env && *env ? env : "");
-    if (env && *env) {
-        dirs[0] = g_path_get_dirname(env);
-        g_free(palette_basename);
-        palette_basename = g_path_get_basename(env);
-    } else {
-        g_free(palette_basename);
-        palette_basename = g_strdup("colors.ini");
-    }
-    if (env && *env) { /* dirs[0] already set */ }
-    else {
-        char *d1 = g_build_filename(g_get_user_config_dir(), "foot", NULL);
-        if (g_file_test(d1, G_FILE_TEST_IS_DIR)) dirs[0] = d1; else g_free(d1);
-        char *home = g_strdup(g_getenv("HOME") ? g_getenv("HOME") : g_get_home_dir());
-        char *d2 = g_build_filename(home, ".config-mango", "foot", NULL);
-        g_free(home);
-        if (g_file_test(d2, G_FILE_TEST_IS_DIR)) {
-            if (!dirs[0]) dirs[0] = d2; else { dirs[1] = d2; }
-        } else g_free(d2);
-    }
-    for (int i = 0; i < 2; i++) {
-        if (!dirs[i]) continue;
-        GFile *f = g_file_new_for_path(dirs[i]);
-        GFileMonitor *m = g_file_monitor_directory(f, G_FILE_MONITOR_NONE, NULL, NULL);
-        g_object_unref(f);
-        if (m) {
-            g_signal_connect(m, "changed", G_CALLBACK(palette_monitor_cb), app);
-            monitors[i] = m;
-        }
-        g_free(dirs[i]);
-    }
-    (void)monitors;
-}
-
 static gboolean app_activate(GtkApplication *app, gpointer user_data) {
     CliOptions *opt = user_data;
     MtConfig *cfg = mt_config_load_from(opt->config_path);
@@ -1634,7 +1774,6 @@ static gboolean app_activate(GtkApplication *app, gpointer user_data) {
         }
     }
     g_free(cwd);
-    setup_palette_monitor(app);
     return TRUE;
 }
 
@@ -1679,7 +1818,7 @@ int main(int argc, char **argv) {
                "Usage: atlas-terminal [OPTIONS] [DIRECTORY] [-- COMMAND [ARGS...]]\n\n"
                "Options:\n"
                "  -d, --directory DIR   Start in DIR\n"
-               "  --theme NAME          mango, dracula, catppuccin, nord, gruvbox\n"
+               "  --theme NAME          atlas, dracula, catppuccin, nord, gruvbox\n"
                "  -c, --config FILE     Use FILE instead of ~/.config/atlas-terminal/atlas-terminal.conf\n"
                "  --font-size SIZE      Override font size for this run\n"
                "  -e, -- COMMAND ARGS   Run COMMAND instead of the default shell\n"

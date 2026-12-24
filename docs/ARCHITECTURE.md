@@ -13,7 +13,7 @@ libvterm and Pango/Cairo.
               +------------------------------+
                              ^
               +--------------+---------------+
-       config ->  config.c (parser, themes)  <- colors.ini (live palette watch)
+       config ->  config.c (parser, themes)
 ```
 
 ## `src/config.c`
@@ -22,10 +22,8 @@ libvterm and Pango/Cairo.
   ignored.
 - Holds the five built-in themes as static `MtTheme` structs (16-colour palette, fg/bg, cursor,
   selection).
-- `mt_theme_load_palette()` reads a foot-style `colors.ini` (`[colors-dark]` section:
-  `background`, `foreground`, `cursor`, `selection-*`, `regular0-7`, `bright0-7`). It tries
-  `ATLAS_PALETTE`/`MT_PALETTE`, then `$XDG_CONFIG_HOME/foot/colors.ini`, then
-  `~/.config-mango/foot/colors.ini`, returning `FALSE` quietly if nothing readable exists.
+- `mt_config_save_theme()` rewrites only the `theme = ...` line of the terminal's config
+  atomically (temp file + rename), preserving every other line and comment.
 
 ## `src/termview.c`
 
@@ -49,13 +47,16 @@ rendered cell buffer, a scrollback ring and selection state.
 - Generates one CSS provider per palette (`install_css`) covering tabs, buttons, popovers,
   menus, the search entry, the statusline and the HUD; translucent chrome uses RGBA so the
   compositor blur shows through.
+- **Theme menu:** `apply_theme_choice()` updates `cfg->theme` on every window of the process,
+  re-applies CSS, refreshes the cached statusline theme (and therefore the status file) and
+  saves the choice via `mt_config_save_theme()`. It never writes outside the terminal config.
 - **Statusline:** a 1 Hz timer updates only the clock; cwd, git branch and theme are cached and
   the filesystem probes run on cwd changes or every fifth tick. The resonance wave is a 12 px
   `GtkDrawingArea` that only animates for ~0.5 s after output.
 - **Opacity HUD:** `window_adjust_opacity()` clamps to 25–100% in 5% steps, re-applies CSS to all
   windows of the process and shows the pill HUD for ~1.1 s.
-- **Palette watch:** `setup_palette_monitor()` watches the palette directory with `GFileMonitor`,
-  debounces changes by 90 ms, reloads the palette, regenerates CSS and repaints all panes.
+- **Status file:** `status_publish()` writes the ATLAS constellation status JSON atomically
+  only when cwd/branch/theme/opacity/window count changes.
 
 ## Threading & safety model
 
@@ -68,7 +69,8 @@ rendered cell buffer, a scrollback ring and selection state.
 
 ## Extension points
 
-- **New theme:** add an `MtTheme` in `config.c` and a branch in `mt_theme_lookup()`.
+- **New theme:** add an `MtTheme` in `config.c`, a branch in `mt_theme_lookup()`, and the name
+  to `THEME_NAMES` in `main.c` so it appears in the Theme menu.
 - **New statusline segment:** add a label in `mt_build_window_ui()` and populate it in
   `statusline_update()` (cache anything that touches the filesystem).
 - **New shortcut:** add the branch in `window_key_press()` and list the key in

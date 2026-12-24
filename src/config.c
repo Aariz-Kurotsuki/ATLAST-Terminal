@@ -1,11 +1,13 @@
 #define _GNU_SOURCE
 #include "config.h"
+#include <glib/gstdio.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+#include <unistd.h>
 
-static const MtTheme THEME_MANGO = {
+static const MtTheme THEME_ATLAS = {
     .fg = 0xf3e7d3, .bg = 0x1c1814,
     .cursor = 0xffb454, .cursor_text = 0x1c1814,
     .selection_bg = 0x54412c, .selection_fg = 0xfff4e0,
@@ -66,13 +68,13 @@ static const MtTheme THEME_GRUVBOX = {
 };
 
 const MtTheme *mt_theme_lookup(const char *name) {
-    if (!name) return &THEME_MANGO;
-    if (!g_ascii_strcasecmp(name, "mango")) return &THEME_MANGO;
+    if (!name) return &THEME_ATLAS;
+    if (!g_ascii_strcasecmp(name, "atlas")) return &THEME_ATLAS;
     if (!g_ascii_strcasecmp(name, "dracula")) return &THEME_DRACULA;
     if (!g_ascii_strcasecmp(name, "catppuccin") || !g_ascii_strcasecmp(name, "catppuccin-mocha")) return &THEME_CATPPUCCIN;
     if (!g_ascii_strcasecmp(name, "nord")) return &THEME_NORD;
     if (!g_ascii_strcasecmp(name, "gruvbox") || !g_ascii_strcasecmp(name, "gruvbox-dark")) return &THEME_GRUVBOX;
-    return &THEME_MANGO;
+    return &THEME_ATLAS;
 }
 
 static char *trim(char *s) {
@@ -108,69 +110,6 @@ static gboolean parse_bool(const char *v, gboolean fallback) {
     return fallback;
 }
 
-/* Read the active Mango palette generated for foot (colors.ini). This keeps
- * ATLAS-Terminal in sync with the compositor theme without restarting it. */
-gboolean mt_theme_load_palette(MtTheme *theme) {
-    if (!theme) return FALSE;
-    char *path = NULL;
-    const char *env = g_getenv("ATLAS_PALETTE");
-    if (!env || !*env) env = g_getenv("MT_PALETTE");
-    if (env && *env && g_file_test(env, G_FILE_TEST_EXISTS)) path = g_strdup(env);
-    if (!path) {
-        char *p1 = g_build_filename(g_get_user_config_dir(), "foot", "colors.ini", NULL);
-        if (g_file_test(p1, G_FILE_TEST_EXISTS)) path = p1; else g_free(p1);
-    }
-    if (!path) {
-        char *home = g_strdup(g_getenv("HOME") ? g_getenv("HOME") : g_get_home_dir());
-        char *p2 = g_build_filename(home, ".config-mango", "foot", "colors.ini", NULL);
-        g_free(home);
-        if (g_file_test(p2, G_FILE_TEST_EXISTS)) path = p2; else g_free(p2);
-    }
-    if (!path) return FALSE;
-    char *contents = NULL;
-    if (!g_file_get_contents(path, &contents, NULL, NULL)) { g_free(path); return FALSE; }
-    g_free(path);
-    gboolean in_colors = FALSE, got_any = FALSE;
-    char **lines = g_strsplit(contents, "\n", -1);
-    for (int i = 0; lines[i]; i++) {
-        char *line = trim(lines[i]);
-        if (!*line || *line == '#') continue;
-        if (*line == '[') {
-            in_colors = !g_ascii_strncasecmp(line, "[colors-", 8);
-            continue;
-        }
-        if (!in_colors) continue;
-        char *eq = strchr(line, '=');
-        if (!eq) continue;
-        *eq = 0;
-        char *key = trim(line);
-        char *val = trim(eq + 1);
-        guint32 c = 0;
-        if (!g_ascii_strcasecmp(key, "background") && parse_hex_color(val, &c)) {
-            theme->bg = c; got_any = TRUE;
-        } else if (!g_ascii_strcasecmp(key, "foreground") && parse_hex_color(val, &c)) {
-            theme->fg = c; got_any = TRUE;
-        } else if (!g_ascii_strcasecmp(key, "cursor")) {
-            char *sp = strchr(val, ' ');
-            if (sp) { *sp = 0; guint32 a = 0, b = 0; if (parse_hex_color(trim(sp + 1), &b)) { theme->cursor = b; got_any = TRUE; } if (parse_hex_color(trim(val), &a)) theme->cursor_text = a; }
-            else if (parse_hex_color(val, &c)) { theme->cursor = c; got_any = TRUE; }
-        } else if (!g_ascii_strncasecmp(key, "selection-background", 20) && parse_hex_color(val, &c)) {
-            theme->selection_bg = c; got_any = TRUE;
-        } else if (!g_ascii_strncasecmp(key, "selection-foreground", 20) && parse_hex_color(val, &c)) {
-            theme->selection_fg = c; got_any = TRUE;
-        } else if (!g_ascii_strncasecmp(key, "regular", 7) && g_ascii_isdigit(key[7])) {
-            int idx = atoi(key + 7);
-            if (idx >= 0 && idx < 8 && parse_hex_color(val, &c)) { theme->palette[idx] = c; got_any = TRUE; }
-        } else if (!g_ascii_strncasecmp(key, "bright", 6) && g_ascii_isdigit(key[6])) {
-            int idx = atoi(key + 6);
-            if (idx >= 0 && idx < 8 && parse_hex_color(val, &c)) { theme->palette[8 + idx] = c; got_any = TRUE; }
-        }
-    }
-    g_strfreev(lines);
-    g_free(contents);
-    return got_any;
-}
-
 const char *mt_config_default_path(void) {
     static char *cached = NULL;
     if (!cached) cached = g_build_filename(g_get_user_config_dir(), "atlas-terminal", "atlas-terminal.conf", NULL);
@@ -191,7 +130,7 @@ MtConfig *mt_config_load_from(const char *path) {
     cfg->scrollback = 5000;
     cfg->padding = 10;
     cfg->shell = g_strdup(env_shell && *env_shell ? env_shell : "/bin/bash");
-    cfg->theme_name = g_strdup("mango");
+    cfg->theme_name = g_strdup("atlas");
     cfg->cursor_shape = g_strdup("block");
     cfg->cursor_blink = TRUE;
     cfg->copy_on_select = TRUE;
@@ -276,8 +215,6 @@ MtConfig *mt_config_load_from(const char *path) {
     }
     g_free(config_file);
     cfg->theme = *mt_theme_lookup(cfg->theme_name);
-    /* Follow the live Mango palette when available; explicit config colours win. */
-    mt_theme_load_palette(&cfg->theme);
     if (has_bg) cfg->theme.bg = ov_bg;
     if (has_fg) cfg->theme.fg = ov_fg;
     if (has_cursor) cfg->theme.cursor = ov_cursor;
@@ -294,4 +231,63 @@ void mt_config_free(MtConfig *cfg) {
     g_free(cfg->cursor_shape);
     g_free(cfg->word_chars);
     g_free(cfg);
+}
+
+/* Update only the `theme` key in the terminal's own config, atomically. */
+gboolean mt_config_save_theme(const char *theme_name) {
+    if (!theme_name || !*theme_name) return FALSE;
+    const char *path = NULL;
+    const char *env = g_getenv("ATLAS_CONFIG");
+    if (!env || !*env) env = g_getenv("MT_CONFIG");
+    if (env && *env) path = env;
+    else path = mt_config_default_path();
+
+    char *contents = NULL;
+    gboolean existed = g_file_get_contents(path, &contents, NULL, NULL);
+    GString *out = g_string_new(NULL);
+    gboolean wrote_theme = FALSE;
+    if (existed && contents) {
+        char **lines = g_strsplit(contents, "\n", -1);
+        int n = g_strv_length(lines);
+        for (int i = 0; i < n; i++) {
+            const char *line = lines[i];
+            if (i == n - 1 && line[0] == '\0') break;
+            const char *p = line;
+            while (*p == ' ' || *p == '\t') p++;
+            gboolean is_theme = FALSE;
+            if (*p && *p != '#') {
+                const char *eq = strchr(p, '=');
+                if (eq) {
+                    size_t klen = (size_t)(eq - p);
+                    while (klen > 0 && (p[klen - 1] == ' ' || p[klen - 1] == '\t')) klen--;
+                    if (klen == 5 && !g_ascii_strncasecmp(p, "theme", 5)) is_theme = TRUE;
+                }
+            }
+            if (is_theme) {
+                if (!wrote_theme) {
+                    g_string_append_printf(out, "theme = %s\n", theme_name);
+                    wrote_theme = TRUE;
+                }
+            } else {
+                g_string_append(out, line);
+                g_string_append_c(out, '\n');
+            }
+        }
+        g_strfreev(lines);
+    }
+    g_free(contents);
+    if (!wrote_theme) g_string_append_printf(out, "theme = %s\n", theme_name);
+
+    char *dir = g_path_get_dirname(path);
+    gboolean ok = FALSE;
+    if (!dir || !*dir || g_mkdir_with_parents(dir, 0700) == 0) {
+        char *tmp = g_strdup_printf("%s.tmp.%ld", path, (long)getpid());
+        ok = g_file_set_contents(tmp, out->str, (gssize)out->len, NULL);
+        if (ok && g_rename(tmp, path) != 0) ok = FALSE;
+        if (!ok) g_remove(tmp);
+        g_free(tmp);
+    }
+    g_free(dir);
+    g_string_free(out, TRUE);
+    return ok;
 }
