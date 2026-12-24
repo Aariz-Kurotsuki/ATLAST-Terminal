@@ -32,6 +32,22 @@
 Auto-copy only happens when `copy_on_select = true` (the default). Set it to `false` if you want
 selections to stay clipboard-free until you press `Ctrl+Shift+C`.
 
+When a running program enables terminal mouse reporting (for example a TUI with clickable tabs or
+panes), clicks, drags, wheel events and right-clicks are sent to that program. Hold `Shift` while
+clicking or dragging to override the program: `Shift`+drag still selects text locally,
+`Shift`+middle-click pastes PRIMARY, and `Shift`+right-click opens the terminal context menu.
+The selection highlight stays visible while dragging and after release.
+
+## Mouse reporting override (TUI apps)
+
+| Gesture | Action |
+| --- | --- |
+| Left click / drag | Sent to the program when it enables mouse reporting |
+| Wheel | Sent to the program when it enables mouse reporting (otherwise scrolls history) |
+| `Shift`+left drag | Always selects text locally and highlights the selection |
+| `Shift`+right click | Always opens the terminal context menu |
+| `Shift`+middle click | Always pastes PRIMARY |
+
 ## Scrolling
 
 | Shortcut | Action |

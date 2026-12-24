@@ -7,6 +7,7 @@
 #include <gdk/gdkkeysyms.h>
 #include <gdk-pixbuf/gdk-pixbuf.h>
 #include <pty.h>
+#include <dirent.h>
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/ioctl.h>
@@ -54,6 +55,7 @@ typedef struct {
     long anchor_row;   /* combined line index of the top edge */
     int col, cols, rows;
     gboolean alt;      /* belongs to the alternate screen */
+    int id;            /* kitty image id (0 if none) */
 } MtImage;
 
 struct MtTerm {
@@ -90,6 +92,8 @@ struct MtTerm {
     gboolean blink_on;
     int cursor_row, cursor_col;
     gboolean altscreen;
+    int mouse_mode; /* VTERM_PROP_MOUSE_NONE / CLICK / DRAG / MOVE */
+    pid_t mode_pgid; /* foreground job that enabled those modes (0 = none) */
     MtTrailPoint trail[MT_TRAIL_MAX];
     int trail_len;
     guint trail_timer;
@@ -127,6 +131,9 @@ static char *term_get_selection_text(MtTerm *t);
 static void term_scroll_to_offset(MtTerm *t, int offset);
 static void term_trail_push(MtTerm *t, int row, int col);
 static gboolean term_trail_tick(gpointer data);
+static void term_clear_images(MtTerm *t);
+static void term_clear_images_screen(MtTerm *t, int mode);
+static void term_clear_images_alt(MtTerm *t);
 
 static void default_cell(VTermScreenCell *c) {
     memset(c, 0, sizeof *c);
@@ -363,6 +370,7 @@ static int screen_settermprop_cb(VTermProp prop, VTermValue *val, void *user) {
     switch (prop) {
         case VTERM_PROP_CURSORVISIBLE:
             t->cursor_visible = val->boolean != 0;
+            if (t->pty_fd >= 0) t->mode_pgid = tcgetpgrp(t->pty_fd);
             if (t->widget) term_redraw(t);
             break;
         case VTERM_PROP_CURSORBLINK:
@@ -370,14 +378,25 @@ static int screen_settermprop_cb(VTermProp prop, VTermValue *val, void *user) {
             if (!t->blink_enabled) t->blink_on = TRUE;
             if (t->widget) term_redraw(t);
             break;
-        case VTERM_PROP_ALTSCREEN:
-            t->altscreen = val->boolean != 0;
+        case VTERM_PROP_ALTSCREEN: {
+            gboolean on = val->boolean != 0;
+            /* The alt screen owns its own images; leaving it discards them. */
+            if (t->altscreen && !on) term_clear_images_alt(t);
+            t->altscreen = on;
+            if (on && t->pty_fd >= 0) t->mode_pgid = tcgetpgrp(t->pty_fd);
             if (t->widget) term_redraw(t);
             break;
+        }
         case VTERM_PROP_CURSORSHAPE:
             t->cursor_shape = map_cursor_shape(val->number);
             t->cursor_shape_known = TRUE;
             if (t->widget) term_redraw(t);
+            break;
+        case VTERM_PROP_MOUSE:
+            t->mouse_mode = (int)val->number;
+            /* Remember who asked for it so we can tell when that job is gone. */
+            if (t->pty_fd >= 0 && (t->mouse_mode != VTERM_PROP_MOUSE_NONE || t->altscreen || !t->cursor_visible))
+                t->mode_pgid = tcgetpgrp(t->pty_fd);
             break;
         case VTERM_PROP_TITLE: {
             char *title = g_strndup(val->string.str ? val->string.str : "", val->string.len);
@@ -446,6 +465,58 @@ static void mt_image_free(gpointer data) {
     g_free(im);
 }
 
+/* Remove every kitty image belonging to the alternate screen. Called when
+ * the app leaves the alt screen so its graphics cannot leak onto the shell. */
+static void term_clear_images_alt(MtTerm *t) {
+    if (!t || !t->images) return;
+    gboolean changed = FALSE;
+    for (int i = (int)t->images->len - 1; i >= 0; i--) {
+        MtImage *im = g_ptr_array_index(t->images, (guint)i);
+        if (im && im->alt) {
+            g_ptr_array_remove_index(t->images, (guint)i);
+            changed = TRUE;
+        }
+    }
+    if (changed && t->widget) term_redraw(t);
+}
+
+/* Remove images painted on the screen that intersect the region erased by
+ * CSI J (erase display). mode: 0 = cursor to end of screen, 1 = start of
+ * screen to cursor, 2/3 = whole screen. Images wholly outside the erased
+ * area survive (e.g. a logo above a shell prompt that redraws its line). */
+static void term_clear_images_screen(MtTerm *t, int mode) {
+    if (!t || !t->images) return;
+    long top = (long)t->hist.count - t->scroll_offset;
+    long cur_abs = top + t->cursor_row;
+    gboolean changed = FALSE;
+    for (int i = (int)t->images->len - 1; i >= 0; i--) {
+        MtImage *im = g_ptr_array_index(t->images, (guint)i);
+        if (!im || im->alt != t->altscreen) continue;
+        long im_top = im->anchor_row;
+        long im_bottom = im->anchor_row + im->rows - 1;
+        gboolean hit = FALSE;
+        if (mode >= 2) {
+            hit = TRUE;
+        } else if (mode == 1) {
+            if (im_top < cur_abs) hit = TRUE;
+            else if (im_top == cur_abs && im->col <= t->cursor_col) hit = TRUE;
+        } else {
+            if (im_bottom > cur_abs) hit = TRUE;
+            else if (im_bottom == cur_abs &&
+                     t->cursor_col < im->col + im->cols) hit = TRUE;
+        }
+        if (hit) {
+            g_ptr_array_remove_index(t->images, (guint)i);
+            changed = TRUE;
+        }
+    }
+    if (t->trail_len) {
+        t->trail_len = 0;
+        changed = TRUE;
+    }
+    if (changed && t->widget) term_redraw(t);
+}
+
 static void draw_images(MtTerm *t, cairo_t *cr) {
     if (!t || !t->images || t->images->len == 0 || !t->cfg) return;
     double pad = t->cfg->padding;
@@ -493,8 +564,8 @@ static void kitty_graphics_apc(MtTerm *t, const char *data, size_t len) {
     const char *payload = semi ? semi + 1 : NULL;
     size_t paylen = semi ? len - ctllen - 1 : 0;
 
-    char action = 0, tflag = 0;
-    int cols = 0, rows = 0;
+    char action = 0, tflag = 0, dflag = 0;
+    int cols = 0, rows = 0, imgid = 0, fmt = 0;
     size_t pos = 0;
     while (pos < ctllen) {
         size_t end = pos;
@@ -505,10 +576,40 @@ static void kitty_graphics_apc(MtTerm *t, const char *data, size_t len) {
             size_t vlen = end - pos - 2;
             if (key == 'a' && vlen) action = v[0];
             else if (key == 't' && vlen) tflag = v[0];
+            else if (key == 'd' && vlen) dflag = v[0];
             else if (key == 'c') cols = kitty_ctl_int(v, vlen, 0);
             else if (key == 'r') rows = kitty_ctl_int(v, vlen, 0);
+            else if (key == 'i') imgid = kitty_ctl_int(v, vlen, 0);
+            else if (key == 'f') fmt = kitty_ctl_int(v, vlen, 0);
         }
         pos = end + 1;
+    }
+    /* Capability query: answer honestly. We decode PNG payloads (f=100) and
+     * file paths (t=f); raw RGB/RGBA (f=24/f=32) is refused, which keeps
+     * clients on the path we can actually render. */
+    if (action == 'q') {
+        gboolean ok = (tflag == 'f' || fmt == 0 || fmt == 100);
+        char reply[64];
+        int n;
+        if (imgid > 0)
+            n = snprintf(reply, sizeof reply, "\x1b_Gi=%d;%s\x1b\\", imgid, ok ? "OK" : "ENOTSUP");
+        else
+            n = snprintf(reply, sizeof reply, "\x1b_G;%s\x1b\\", ok ? "OK" : "ENOTSUP");
+        if (n > 0) output_cb(reply, (size_t)n, t);
+        return;
+    }
+    /* Delete images: a=d with d=a (all) or d=i,i=<id> (one). */
+    if (action == 'd') {
+        if (dflag == 'a' || (!dflag && imgid <= 0)) {
+            term_clear_images(t);
+        } else if (imgid > 0) {
+            for (int i = (int)t->images->len - 1; i >= 0; i--) {
+                MtImage *im = g_ptr_array_index(t->images, (guint)i);
+                if (im && im->id == imgid) g_ptr_array_remove_index(t->images, (guint)i);
+            }
+            if (t->widget) term_redraw(t);
+        }
+        return;
     }
     if (action && action != 'T' && action != 't') return;
     if (!payload || paylen == 0) return;
@@ -564,6 +665,7 @@ static void kitty_graphics_apc(MtTerm *t, const char *data, size_t len) {
     im->cols = cols;
     im->rows = rows;
     im->alt = t->altscreen;
+    im->id = imgid;
     if (t->images->len >= MT_IMAGE_MAX) g_ptr_array_remove_index(t->images, 0);
     g_ptr_array_add(t->images, im);
     if (t->widget) term_redraw(t);
@@ -583,13 +685,43 @@ static void term_clear_images(MtTerm *t) {
     if (changed && t->widget) term_redraw(t);
 }
 
+/* Feed data to libvterm, splitting right after each CSI J (erase display) so
+ * kitty images on the erased screen are dropped in sync with the text grid.
+ * Without this, a dying TUI that clears with ESC J leaves the fastfetch logo
+ * painted over shell output. */
 static void vterm_write_segment(MtTerm *t, const char *data, size_t len) {
     if (!t || !t->vt || len == 0) return;
-    if (t->images && t->images->len && !t->altscreen) {
-        if (memmem(data, len, "\x1b[2J", 4) || memmem(data, len, "\x1b[3J", 4))
-            term_clear_images(t);
+    size_t start = 0;
+    size_t i = 0;
+    while (i < len) {
+        if ((unsigned char)data[i] != 0x1b || i + 1 >= len || data[i + 1] != '[') {
+            i++;
+            continue;
+        }
+        size_t j = i + 2;
+        while (j < len && (unsigned char)data[j] >= 0x30 && (unsigned char)data[j] <= 0x3f) j++;
+        while (j < len && (unsigned char)data[j] >= 0x20 && (unsigned char)data[j] <= 0x2f) j++;
+        if (j >= len) break; /* incomplete CSI spans the next write */
+        if (data[j] == 'J') {
+            int mode = 0;
+            size_t k = i + 2;
+            if (k < j && data[k] == '?') k++;
+            if (k < j && (unsigned char)data[k] >= '0' && (unsigned char)data[k] <= '9') {
+                mode = 0;
+                while (k < j && (unsigned char)data[k] >= '0' && (unsigned char)data[k] <= '9') {
+                    mode = mode * 10 + (data[k] - '0');
+                    k++;
+                }
+            }
+            vterm_input_write(t->vt, data + start, j - start + 1);
+            start = j + 1;
+            if (t->images && t->images->len) term_clear_images_screen(t, mode);
+            i = j + 1;
+        } else {
+            i = j + 1;
+        }
     }
-    vterm_input_write(t->vt, data, len);
+    if (start < len) vterm_input_write(t->vt, data + start, len - start);
 }
 
 /* Feed PTY bytes to libvterm while intercepting kitty graphics APC sequences. */
@@ -696,6 +828,84 @@ static gboolean io_in_cb(GIOChannel *ch, GIOCondition cond, gpointer data) {
     return G_SOURCE_CONTINUE;
 }
 
+/* Give the shell a clean slate once the job that changed terminal modes is
+ * gone: no hidden cursor, no app mouse reporting, no leftover alt screen. */
+static void term_reset_modes(MtTerm *t) {
+    if (!t) return;
+    gboolean changed = FALSE;
+    if (t->mouse_mode != VTERM_PROP_MOUSE_NONE) {
+        t->mouse_mode = VTERM_PROP_MOUSE_NONE;
+        changed = TRUE;
+    }
+    t->mode_pgid = 0;
+    if (!t->cursor_visible) {
+        t->cursor_visible = TRUE;
+        changed = TRUE;
+    }
+    if (!t->blink_on) {
+        t->blink_on = TRUE;
+        changed = TRUE;
+    }
+    if (t->altscreen && t->vt) {
+        /* The app died on the alternate screen: restore the screen it hid. */
+        vterm_input_write(t->vt, "\x1b[?1049l", 8);
+        vterm_screen_flush_damage(t->screen);
+        changed = TRUE;
+    }
+    if (changed && t->widget) term_redraw(t);
+}
+
+static gboolean shell_has_children(pid_t shell_pid) {
+    DIR *d = opendir("/proc");
+    if (!d) return TRUE; /* cannot tell: assume alive, never reset blindly */
+    gboolean found = FALSE;
+    struct dirent *ent;
+    while (!found && (ent = readdir(d))) {
+        if (ent->d_name[0] < '1' || ent->d_name[0] > '9') continue;
+        char path[300], buf[512];
+        snprintf(path, sizeof path, "/proc/%.32s/stat", ent->d_name);
+        int fd = open(path, O_RDONLY | O_CLOEXEC);
+        if (fd < 0) continue;
+        ssize_t n = read(fd, buf, sizeof buf - 1);
+        close(fd);
+        if (n <= 0) continue;
+        buf[n] = 0;
+        /* stat: pid (comm) state ppid ... ; comm may contain spaces/parens */
+        char *rp = strrchr(buf, ')');
+        if (!rp || rp[1] != ' ') continue;
+        char state = rp[2];
+        if (state == 'Z') continue; /* zombies are already dead */
+        long ppid = strtol(rp + 4, NULL, 10);
+        if (ppid == (long)shell_pid) { found = TRUE; break; }
+    }
+    closedir(d);
+    return found;
+}
+
+/* Lazy guard for apps killed mid-run (pkill a TUI): the escape sequences that
+ * would have restored mouse reporting never arrive. Checked on user input only,
+ * so there is no polling and no idle cost. */
+static void term_sync_modes(MtTerm *t) {
+    if (!t || t->dead || t->pty_fd < 0 || t->mode_pgid <= 0) return;
+    if (t->mouse_mode == VTERM_PROP_MOUSE_NONE && !t->altscreen && t->cursor_visible) {
+        t->mode_pgid = 0;
+        return;
+    }
+    pid_t fg = tcgetpgrp(t->pty_fd);
+    gboolean alive;
+    if (fg > 0 && fg == t->mode_pgid && (GPid)fg != t->pid) {
+        /* Job control: the app owns its own process group. */
+        alive = !(kill(-fg, 0) != 0 && errno == ESRCH);
+    } else if (t->mode_pgid == (int)t->pid || fg == t->pid) {
+        /* Shell without job control shares one group: look for any child. */
+        alive = shell_has_children(t->pid);
+    } else {
+        alive = !(kill(-t->mode_pgid, 0) != 0 && errno == ESRCH);
+    }
+    if (alive) return;
+    term_reset_modes(t);
+}
+
 static void child_watch_cb(GPid pid, gint status, gpointer data) {
     MtTerm *t = data;
     t->child_watch = 0;
@@ -703,6 +913,7 @@ static void child_watch_cb(GPid pid, gint status, gpointer data) {
     t->pid = 0;
     t->child_exited = TRUE;
     t->exit_status = status;
+    term_reset_modes(t);
     if (t->cb.on_exit) t->cb.on_exit(t, t->cb.user_data);
 }
 
@@ -946,19 +1157,26 @@ static int pos_cmp(long r1, int c1, long r2, int c2) {
     return 0;
 }
 
-static void selection_normalize(MtTerm *t) {
-    if (!t->sel_active) return;
-    if (pos_cmp(t->sel_r1, t->sel_c1, t->sel_r2, t->sel_c2) > 0) {
-        long tr = t->sel_r1; int tc = t->sel_c1;
-        t->sel_r1 = t->sel_r2; t->sel_c1 = t->sel_c2;
-        t->sel_r2 = tr; t->sel_c2 = tc;
+/* Selection keeps the anchor in sel_r1/sel_c1 and the moving end in
+ * sel_r2/sel_c2, so dragging backwards and forwards extends from the same
+ * origin. Ordering is computed for display and text extraction without
+ * mutating the anchor. */
+static void selection_bounds(const MtTerm *t, long *r1, int *c1, long *r2, int *c2) {
+    *r1 = t->sel_r1; *c1 = t->sel_c1;
+    *r2 = t->sel_r2; *c2 = t->sel_c2;
+    if (pos_cmp(*r1, *c1, *r2, *c2) > 0) {
+        long tr = *r1; int tc = *c1;
+        *r1 = *r2; *c1 = *c2;
+        *r2 = tr; *c2 = tc;
     }
 }
 
 static gboolean cell_selected(MtTerm *t, long row, int col) {
     if (!t->sel_active) return FALSE;
-    if (pos_cmp(row, col, t->sel_r1, t->sel_c1) < 0) return FALSE;
-    if (pos_cmp(row, col, t->sel_r2, t->sel_c2) > 0) return FALSE;
+    long r1, r2; int c1, c2;
+    selection_bounds(t, &r1, &c1, &r2, &c2);
+    if (pos_cmp(row, col, r1, c1) < 0) return FALSE;
+    if (pos_cmp(row, col, r2, c2) > 0) return FALSE;
     return TRUE;
 }
 
@@ -1264,13 +1482,14 @@ static gboolean on_draw(GtkWidget *widget, cairo_t *cr, gpointer data) {
 
 static char *term_get_selection_text(MtTerm *t) {
     if (!t->sel_active) return NULL;
-    selection_normalize(t);
+    long r1, r2; int c1, c2;
+    selection_bounds(t, &r1, &c1, &r2, &c2);
     GString *out = g_string_new(NULL);
-    for (long row = t->sel_r1; row <= t->sel_r2; row++) {
+    for (long row = r1; row <= r2; row++) {
         get_row_cells(t, row, t->rowbuf);
         GString *line = g_string_new(NULL);
-        int cstart = (row == t->sel_r1) ? t->sel_c1 : 0;
-        int cend = (row == t->sel_r2) ? t->sel_c2 : t->cols - 1;
+        int cstart = (row == r1) ? c1 : 0;
+        int cend = (row == r2) ? c2 : t->cols - 1;
         for (int c = cstart; c <= cend && c < t->cols; c++) {
             const VTermScreenCell *cell = &t->rowbuf[c];
             if (cell->width == 0) continue;
@@ -1279,7 +1498,7 @@ static char *term_get_selection_text(MtTerm *t) {
         }
         while (line->len > 0 && line->str[line->len - 1] == ' ') g_string_truncate(line, line->len - 1);
         g_string_append_len(out, line->str, line->len);
-        if (row < t->sel_r2) g_string_append_c(out, '\n');
+        if (row < r2) g_string_append_c(out, '\n');
         g_string_free(line, TRUE);
     }
     return g_string_free(out, FALSE);
@@ -1363,7 +1582,6 @@ void mt_term_select_all(MtTerm *t) {
     t->sel_c1 = 0;
     t->sel_r2 = (long)t->hist.count + t->rows - 1;
     t->sel_c2 = t->cols - 1;
-    selection_normalize(t);
     term_redraw(t);
     selection_copy_if_enabled(t);
 }
@@ -1377,6 +1595,7 @@ void mt_term_clear_scrollback(MtTerm *t) {
 
 void mt_term_reset(MtTerm *t) {
     if (!t || t->dead) return;
+    term_clear_images(t);
     vterm_screen_reset(t->screen, 1);
     term_redraw(t);
 }
@@ -1568,6 +1787,7 @@ static gboolean on_key_press(GtkWidget *widget, GdkEventKey *ev, gpointer data) 
     (void)widget;
     MtTerm *t = data;
     if (!t || t->dead) return FALSE;
+    term_sync_modes(t);
     guint state = ev->state & (GDK_SHIFT_MASK | GDK_CONTROL_MASK | GDK_MOD1_MASK);
     guint keyval = ev->keyval;
 
@@ -1716,7 +1936,6 @@ static void select_word_at(MtTerm *t, long row, int col) {
     t->sel_r1 = t->sel_r2 = row;
     t->sel_c1 = start;
     t->sel_c2 = end;
-    selection_normalize(t);
     term_redraw(t);
 }
 
@@ -1726,34 +1945,97 @@ static void context_menu_select_all(GtkMenuItem *item, gpointer data) { (void)it
 static void context_menu_clear(GtkMenuItem *item, gpointer data) { (void)item; mt_term_clear_scrollback(data); }
 static void context_menu_reset(GtkMenuItem *item, gpointer data) { (void)item; mt_term_reset(data); }
 
+/* Screen-relative cell (0..rows-1, 0..cols-1) used for mouse reporting.
+ * Unlike widget_to_cell this does not add scrollback rows. */
+static void widget_to_screen_cell(MtTerm *t, double x, double y, int *row, int *col) {
+    double pad = t->cfg->padding;
+    int c = (int)floor((x - pad) / t->cell_w);
+    int r = (int)floor((y - pad) / t->cell_h);
+    if (c < 0) c = 0;
+    if (c >= t->cols) c = t->cols - 1;
+    if (r < 0) r = 0;
+    if (r >= t->rows) r = t->rows - 1;
+    *row = r;
+    *col = c;
+}
+
+static VTermModifier mouse_mod(guint state) {
+    VTermModifier mod = VTERM_MOD_NONE;
+    if (state & GDK_SHIFT_MASK) mod |= VTERM_MOD_SHIFT;
+    if (state & GDK_CONTROL_MASK) mod |= VTERM_MOD_CTRL;
+    if (state & GDK_MOD1_MASK) mod |= VTERM_MOD_ALT;
+    return mod;
+}
+
+/* Applications that enable terminal mouse reporting (DECSET 1000/1002/1003,
+ * SGR 1006, etc.) receive mouse events through libvterm. Shift overrides the
+ * report so local text selection, paste and the context menu stay reachable. */
+static gboolean app_wants_mouse(const MtTerm *t, guint state) {
+    return t && t->mouse_mode != VTERM_PROP_MOUSE_NONE &&
+           !(state & GDK_SHIFT_MASK);
+}
+
+static int vterm_button_from_gdk(guint button) {
+    switch (button) {
+        case 1: return 1;
+        case 2: return 2;
+        case 3: return 3;
+        case 4: return 4;
+        case 5: return 5;
+        case 6: return 6;
+        case 7: return 7;
+        case 8: return 8;
+        case 9: return 9;
+        default: return 0;
+    }
+}
+
+static void show_context_menu(MtTerm *t, GtkWidget *widget, GdkEventButton *ev) {
+    GtkWidget *menu = gtk_menu_new();
+    GtkWidget *item;
+    item = gtk_menu_item_new_with_label("Copy");
+    gtk_widget_set_sensitive(item, t->sel_active);
+    g_signal_connect(item, "activate", G_CALLBACK(context_menu_copy), t);
+    gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
+    item = gtk_menu_item_new_with_label("Paste");
+    g_signal_connect(item, "activate", G_CALLBACK(context_menu_paste), t);
+    gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
+    gtk_menu_shell_append(GTK_MENU_SHELL(menu), gtk_separator_menu_item_new());
+    item = gtk_menu_item_new_with_label("Select All");
+    g_signal_connect(item, "activate", G_CALLBACK(context_menu_select_all), t);
+    gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
+    item = gtk_menu_item_new_with_label("Clear Scrollback");
+    g_signal_connect(item, "activate", G_CALLBACK(context_menu_clear), t);
+    gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
+    item = gtk_menu_item_new_with_label("Reset Terminal");
+    g_signal_connect(item, "activate", G_CALLBACK(context_menu_reset), t);
+    gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
+    gtk_widget_show_all(menu);
+    g_signal_connect(menu, "deactivate", G_CALLBACK(gtk_widget_destroy), NULL);
+    gtk_menu_attach_to_widget(GTK_MENU(menu), widget, NULL);
+    gtk_menu_popup_at_pointer(GTK_MENU(menu), (GdkEvent *)ev);
+}
+
 static gboolean on_button_press(GtkWidget *widget, GdkEventButton *ev, gpointer data) {
     MtTerm *t = data;
     if (!t || t->dead) return FALSE;
+    term_sync_modes(t);
     gtk_widget_grab_focus(widget);
+
+    if (app_wants_mouse(t, ev->state)) {
+        int btn = vterm_button_from_gdk(ev->button);
+        if (!btn) return TRUE;
+        int row, col;
+        widget_to_screen_cell(t, ev->x, ev->y, &row, &col);
+        VTermModifier mod = mouse_mod(ev->state);
+        /* Wheel buttons report on press only; libvterm emits release too if asked. */
+        vterm_mouse_move(t->vt, row, col, mod);
+        vterm_mouse_button(t->vt, btn, TRUE, mod);
+        return TRUE;
+    }
+
     if (ev->type == GDK_BUTTON_PRESS && ev->button == 3) {
-        GtkWidget *menu = gtk_menu_new();
-        GtkWidget *item;
-        item = gtk_menu_item_new_with_label("Copy");
-        gtk_widget_set_sensitive(item, t->sel_active);
-        g_signal_connect(item, "activate", G_CALLBACK(context_menu_copy), t);
-        gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
-        item = gtk_menu_item_new_with_label("Paste");
-        g_signal_connect(item, "activate", G_CALLBACK(context_menu_paste), t);
-        gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
-        gtk_menu_shell_append(GTK_MENU_SHELL(menu), gtk_separator_menu_item_new());
-        item = gtk_menu_item_new_with_label("Select All");
-        g_signal_connect(item, "activate", G_CALLBACK(context_menu_select_all), t);
-        gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
-        item = gtk_menu_item_new_with_label("Clear Scrollback");
-        g_signal_connect(item, "activate", G_CALLBACK(context_menu_clear), t);
-        gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
-        item = gtk_menu_item_new_with_label("Reset Terminal");
-        g_signal_connect(item, "activate", G_CALLBACK(context_menu_reset), t);
-        gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
-        gtk_widget_show_all(menu);
-        g_signal_connect(menu, "deactivate", G_CALLBACK(gtk_widget_destroy), NULL);
-        gtk_menu_attach_to_widget(GTK_MENU(menu), widget, NULL);
-        gtk_menu_popup_at_pointer(GTK_MENU(menu), (GdkEvent *)ev);
+        show_context_menu(t, widget, ev);
         return TRUE;
     }
     if (ev->button == 2) {
@@ -1780,24 +2062,26 @@ static gboolean on_button_press(GtkWidget *widget, GdkEventButton *ev, gpointer 
         t->sel_r1 = t->sel_r2 = row;
         t->sel_c1 = 0;
         t->sel_c2 = last;
-        selection_normalize(t);
         term_redraw(t);
         selection_copy_if_enabled(t);
         return TRUE;
     }
     if (ev->type != GDK_BUTTON_PRESS) return TRUE;
     if (ev->state & GDK_SHIFT_MASK) {
-        /* extend selection */
-        if (t->sel_active) {
+        /* Extend from the existing anchor; start a new selection if none. */
+        if (!t->sel_active) {
+            t->sel_r1 = t->sel_r2 = row;
+            t->sel_c1 = t->sel_c2 = col;
+        } else {
             t->sel_r2 = row;
             t->sel_c2 = col;
-            /* keep anchor where it was; normalize handles orientation only for display,
-               but extending needs undirected anchor: approximate by preserving endpoints and using min/max in cell_selected */
         }
+        t->sel_active = TRUE;
     } else {
-        t->sel_active = FALSE;
         t->sel_r1 = t->sel_r2 = row;
         t->sel_c1 = t->sel_c2 = col;
+        /* Active immediately so the drag highlight is visible while moving. */
+        t->sel_active = TRUE;
     }
     t->sel_dragging = TRUE;
     term_redraw(t);
@@ -1808,6 +2092,19 @@ static gboolean on_button_release(GtkWidget *widget, GdkEventButton *ev, gpointe
     (void)widget;
     MtTerm *t = data;
     if (!t || t->dead) return FALSE;
+
+    if (app_wants_mouse(t, ev->state)) {
+        int btn = vterm_button_from_gdk(ev->button);
+        /* Wheel buttons report on press only. */
+        if (btn < 1 || btn > 3) return TRUE;
+        int row, col;
+        widget_to_screen_cell(t, ev->x, ev->y, &row, &col);
+        VTermModifier mod = mouse_mod(ev->state);
+        vterm_mouse_move(t->vt, row, col, mod);
+        vterm_mouse_button(t->vt, btn, FALSE, mod);
+        return TRUE;
+    }
+
     if (ev->button != 1) return FALSE;
     if (!t->sel_dragging) return TRUE;
     t->sel_dragging = FALSE;
@@ -1815,7 +2112,6 @@ static gboolean on_button_release(GtkWidget *widget, GdkEventButton *ev, gpointe
     widget_to_cell(t, ev->x, ev->y, &row, &col);
     t->sel_r2 = row;
     t->sel_c2 = col;
-    selection_normalize(t);
     if (t->sel_r1 == t->sel_r2 && t->sel_c1 == t->sel_c2) {
         t->sel_active = FALSE;
     } else {
@@ -1831,20 +2127,55 @@ static gboolean on_motion(GtkWidget *widget, GdkEventMotion *ev, gpointer data) 
     (void)widget;
     MtTerm *t = data;
     if (!t || t->dead) return FALSE;
-    if (!t->sel_dragging) return FALSE;
-    long row; int col;
-    widget_to_cell(t, ev->x, ev->y, &row, &col);
-    if (row == t->sel_r2 && col == t->sel_c2) return TRUE;
-    t->sel_r2 = row;
-    t->sel_c2 = col;
-    term_redraw(t);
-    return TRUE;
+    if (t->sel_dragging) {
+        long row; int col;
+        widget_to_cell(t, ev->x, ev->y, &row, &col);
+        if (row == t->sel_r2 && col == t->sel_c2) return TRUE;
+        t->sel_r2 = row;
+        t->sel_c2 = col;
+        term_redraw(t);
+        return TRUE;
+    }
+    if (app_wants_mouse(t, ev->state)) {
+        int row, col;
+        widget_to_screen_cell(t, ev->x, ev->y, &row, &col);
+        vterm_mouse_move(t->vt, row, col, mouse_mod(ev->state));
+        return TRUE;
+    }
+    return FALSE;
+}
+
+static int scroll_button_from_event(GdkEventScroll *ev) {
+    if (ev->direction == GDK_SCROLL_UP) return 4;
+    if (ev->direction == GDK_SCROLL_DOWN) return 5;
+    if (ev->direction == GDK_SCROLL_LEFT) return 6;
+    if (ev->direction == GDK_SCROLL_RIGHT) return 7;
+    if (ev->direction == GDK_SCROLL_SMOOTH) {
+        if (ev->delta_y < 0) return 4;
+        if (ev->delta_y > 0) return 5;
+        if (ev->delta_x < 0) return 6;
+        if (ev->delta_x > 0) return 7;
+    }
+    return 0;
 }
 
 static gboolean on_scroll(GtkWidget *widget, GdkEventScroll *ev, gpointer data) {
     (void)widget;
     MtTerm *t = data;
     if (!t || t->dead) return FALSE;
+    term_sync_modes(t);
+
+    if (app_wants_mouse(t, ev->state)) {
+        int btn = scroll_button_from_event(ev);
+        if (!btn) return TRUE;
+        int row, col;
+        widget_to_screen_cell(t, ev->x, ev->y, &row, &col);
+        VTermModifier mod = mouse_mod(ev->state);
+        vterm_mouse_move(t->vt, row, col, mod);
+        vterm_mouse_button(t->vt, btn, TRUE, mod);
+        return TRUE;
+    }
+
     int lines = t->cfg->scroll_lines > 0 ? t->cfg->scroll_lines : 3;
     int delta = 0;
     if (ev->direction == GDK_SCROLL_UP) delta = lines;
@@ -1854,7 +2185,6 @@ static gboolean on_scroll(GtkWidget *widget, GdkEventScroll *ev, gpointer data) 
         else if (ev->delta_y > 0) delta = -lines;
     }
     if (delta == 0) return TRUE;
-    /* mouse wheel in alternate screen may be sent to apps later; for now scroll history */
     term_scroll_to_offset(t, t->scroll_offset + delta);
     return TRUE;
 }
@@ -1993,7 +2323,9 @@ MtTerm *mt_term_new(MtConfig *cfg, const char *cwd, char **argv, MtTermCallbacks
     gtk_widget_set_vexpand(t->widget, TRUE);
     gtk_widget_add_events(t->widget,
         GDK_KEY_PRESS_MASK | GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK |
-        GDK_POINTER_MOTION_MASK | GDK_SCROLL_MASK | GDK_SMOOTH_SCROLL_MASK |
+        GDK_POINTER_MOTION_MASK | GDK_BUTTON_MOTION_MASK |
+        GDK_BUTTON1_MOTION_MASK | GDK_BUTTON2_MOTION_MASK | GDK_BUTTON3_MOTION_MASK |
+        GDK_SCROLL_MASK | GDK_SMOOTH_SCROLL_MASK |
         GDK_FOCUS_CHANGE_MASK | GDK_STRUCTURE_MASK);
 
     t->rows = 24;

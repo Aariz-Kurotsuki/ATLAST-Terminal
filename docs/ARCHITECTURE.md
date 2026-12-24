@@ -47,8 +47,22 @@ rendered cell buffer, a scrollback ring and selection state.
   before libvterm sees them. `kitty_graphics_apc` accepts transmit-and-display (`a=T`) with
   direct file paths (`t=f`, as sent by fastfetch `kitty-direct`) or direct PNG data (`t=d`),
   decodes the image with GdkPixbuf and places it at the cursor cell for `c`×`r` cells. Images
-  are anchored to combined scrollback rows, hidden on the alternate screen, cleared by
-  `CSI 2J`/`3J`, capped at 16, and drawn beneath the text grid.
+  are anchored to combined scrollback rows, hidden on the alternate screen, capped at 16, and
+  drawn beneath the text grid.
+- **Image lifetime:** capability queries (`a=q`) get an honest `ESC_Gi=…;OK|ENOTSUP` reply
+  (PNG/file supported, raw RGB refused); delete (`a=d`) removes images. `vterm_write_segment`
+  splits writes right after every `CSI J` so images overlapping the erased region are dropped
+  in the same step as the text (a dying TUI that clears with `ESC[J` no longer leaves the
+  fastfetch logo behind, while a shell prompt that erases only the lines below its logo keeps
+  it visible). Leaving the alternate screen discards alt-screen images, and reset
+  clears all of them.
+- **Killed jobs (`pkill` a TUI):** an app killed with SIGTERM/SIGKILL never sends the
+  sequences that restore mouse reporting, cursor visibility or the alternate screen.
+  `screen_settermprop_cb` records the foreground job's process group (`mode_pgid`) when a
+  mode is enabled. `term_sync_modes()` runs lazily on the next key/click/scroll (no timers,
+  zero idle cost): if that job is gone (job control group, or no children for shells without
+  job control such as dash), `term_reset_modes()` restores mouse mode, cursor, blink and
+  leaves the alternate screen, so the shell gets a clean terminal.
 - **Selection:** every selection gesture runs `selection_copy_if_enabled()`, which publishes the
   text to both `CLIPBOARD` and `PRIMARY` and notifies the window so it can show the “Copied” HUD.
 
