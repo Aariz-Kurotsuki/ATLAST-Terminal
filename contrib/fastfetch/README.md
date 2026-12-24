@@ -1,13 +1,23 @@
 # fastfetch for ATLAS-Terminal
 
-ATLAS-Terminal renders through libvterm, which does not implement the kitty
-graphics protocol (or sixel). A fastfetch config with
-`"logo": { "type": "kitty-direct" }` or `--logo-type sixel` therefore shows a
-blank or garbled logo.
+ATLAS-Terminal understands the kitty graphics transmit-and-display sequences
+for direct file paths (`t=f`, used by fastfetch `kitty-direct`) and direct PNG
+data (`t=d`), so a `kitty-direct` logo renders at full PNG resolution. Sixel is
+not supported.
+
+```jsonc
+"logo": {
+  "type": "kitty-direct",
+  "source": "/path/to/emblem.png",
+  "width": 24,
+  "height": 12,
+  "padding": { "top": 4, "right": 2, "left": 2 }
+}
+```
 
 This preset uses a truecolor half-block ANSI logo via `file-raw`, which every
-256/truecolor terminal renders, and keeps the key column wide enough so long
-values do not wrap under the logo.
+256/truecolor terminal renders, including ones without kitty graphics support,
+and keeps the key column wide enough so long values do not wrap under the logo.
 
 Install (per user):
 

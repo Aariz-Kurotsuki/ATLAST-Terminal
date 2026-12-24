@@ -5,6 +5,7 @@
 #include <pango/pangocairo.h>
 #include <gtk/gtk.h>
 #include <gdk/gdkkeysyms.h>
+#include <gdk-pixbuf/gdk-pixbuf.h>
 #include <pty.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -45,7 +46,15 @@ typedef struct {
     gint64 born_us;
 } MtTrailPoint;
 
+/* Kitty graphics protocol image displayed over the text grid. */
+#define MT_IMAGE_MAX 16
 
+typedef struct {
+    GdkPixbuf *pixbuf;
+    long anchor_row;   /* combined line index of the top edge */
+    int col, cols, rows;
+    gboolean alt;      /* belongs to the alternate screen */
+} MtImage;
 
 struct MtTerm {
     MtConfig *cfg;
@@ -85,6 +94,8 @@ struct MtTerm {
     int trail_len;
     guint trail_timer;
 
+    GPtrArray *images;
+    GByteArray *inbuf; /* partial kitty graphics APC sequence */
 
     History hist;
     int scroll_offset;
@@ -427,6 +438,216 @@ static VTermScreenCallbacks screen_cbs = {
     .sb_clear = screen_sb_clear_cb,
 };
 
+static void mt_image_free(gpointer data) {
+    MtImage *im = data;
+    if (!im) return;
+    if (im->pixbuf) g_object_unref(im->pixbuf);
+    g_free(im);
+}
+
+static void draw_images(MtTerm *t, cairo_t *cr) {
+    if (!t || !t->images || t->images->len == 0 || !t->cfg) return;
+    double pad = t->cfg->padding;
+    long top = (long)t->hist.count - t->scroll_offset;
+    for (guint i = 0; i < t->images->len; i++) {
+        MtImage *im = g_ptr_array_index(t->images, i);
+        if (!im || !im->pixbuf || im->alt != t->altscreen) continue;
+        long screen_row = im->anchor_row - top;
+        if (screen_row + im->rows <= 0 || screen_row >= t->rows) continue;
+        double x = pad + im->col * t->cell_w;
+        double y = pad + screen_row * t->cell_h;
+        double w = im->cols * t->cell_w;
+        double h = im->rows * t->cell_h;
+        int pw = gdk_pixbuf_get_width(im->pixbuf);
+        int ph = gdk_pixbuf_get_height(im->pixbuf);
+        if (pw <= 0 || ph <= 0 || w <= 0 || h <= 0) continue;
+        cairo_save(cr);
+        cairo_rectangle(cr, pad, pad, t->cols * t->cell_w, t->rows * t->cell_h);
+        cairo_clip(cr);
+        cairo_translate(cr, x, y);
+        cairo_scale(cr, w / pw, h / ph);
+        gdk_cairo_set_source_pixbuf(cr, im->pixbuf, 0, 0);
+        cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_GOOD);
+        cairo_paint(cr);
+        cairo_restore(cr);
+    }
+}
+
+static int kitty_ctl_int(const char *v, size_t len, int def) {
+    if (len == 0 || len > 9) return def;
+    int n = 0;
+    for (size_t i = 0; i < len; i++) {
+        if (v[i] < '0' || v[i] > '9') return def;
+        n = n * 10 + (v[i] - '0');
+    }
+    return n;
+}
+
+/* Handle a kitty graphics APC: ESC _ G <control> [; <base64 payload>] ESC \.
+ * Supports kitty-direct file paths (t=f) and direct PNG data (t=d). */
+static void kitty_graphics_apc(MtTerm *t, const char *data, size_t len) {
+    if (!t || !data || len == 0 || !t->images) return;
+    const char *semi = memchr(data, ';', len);
+    size_t ctllen = semi ? (size_t)(semi - data) : len;
+    const char *payload = semi ? semi + 1 : NULL;
+    size_t paylen = semi ? len - ctllen - 1 : 0;
+
+    char action = 0, tflag = 0;
+    int cols = 0, rows = 0;
+    size_t pos = 0;
+    while (pos < ctllen) {
+        size_t end = pos;
+        while (end < ctllen && data[end] != ',') end++;
+        if (end - pos >= 3 && data[pos + 1] == '=') {
+            char key = data[pos];
+            const char *v = data + pos + 2;
+            size_t vlen = end - pos - 2;
+            if (key == 'a' && vlen) action = v[0];
+            else if (key == 't' && vlen) tflag = v[0];
+            else if (key == 'c') cols = kitty_ctl_int(v, vlen, 0);
+            else if (key == 'r') rows = kitty_ctl_int(v, vlen, 0);
+        }
+        pos = end + 1;
+    }
+    if (action && action != 'T' && action != 't') return;
+    if (!payload || paylen == 0) return;
+
+    char *b64 = g_strndup(payload, paylen);
+    gsize decoded_len = 0;
+    guchar *decoded = g_base64_decode(b64, &decoded_len);
+    g_free(b64);
+    if (!decoded) return;
+
+    GdkPixbuf *pb = NULL;
+    if (tflag == 'f') {
+        char *path = g_strndup((const char *)decoded, decoded_len);
+        pb = gdk_pixbuf_new_from_file(path, NULL);
+        g_free(path);
+    } else {
+        GdkPixbufLoader *loader = gdk_pixbuf_loader_new();
+        if (gdk_pixbuf_loader_write(loader, decoded, decoded_len, NULL) &&
+            gdk_pixbuf_loader_close(loader, NULL)) {
+            pb = gdk_pixbuf_loader_get_pixbuf(loader);
+            if (pb) g_object_ref(pb);
+        } else {
+            gdk_pixbuf_loader_close(loader, NULL);
+        }
+        g_object_unref(loader);
+    }
+    g_free(decoded);
+    if (!pb) return;
+
+    int pw = gdk_pixbuf_get_width(pb);
+    int ph = gdk_pixbuf_get_height(pb);
+    if (pw <= 0 || ph <= 0) {
+        g_object_unref(pb);
+        return;
+    }
+    double cw = t->cell_w > 0 ? t->cell_w : 8.0;
+    double ch = t->cell_h > 0 ? t->cell_h : 16.0;
+    if (cols <= 0 && rows <= 0) {
+        cols = MAX(1, (int)(pw / cw));
+        rows = MAX(1, (int)(ph / ch));
+    } else if (cols > 0 && rows <= 0) {
+        rows = MAX(1, (int)lround((double)cols * cw * ph / pw / ch));
+    } else if (rows > 0 && cols <= 0) {
+        cols = MAX(1, (int)lround((double)rows * ch * pw / ph / cw));
+    }
+    if (cols > 1000) cols = 1000;
+    if (rows > 1000) rows = 1000;
+
+    MtImage *im = g_new0(MtImage, 1);
+    im->pixbuf = pb;
+    im->anchor_row = (long)t->hist.count - t->scroll_offset + t->cursor_row;
+    im->col = t->cursor_col;
+    im->cols = cols;
+    im->rows = rows;
+    im->alt = t->altscreen;
+    if (t->images->len >= MT_IMAGE_MAX) g_ptr_array_remove_index(t->images, 0);
+    g_ptr_array_add(t->images, im);
+    if (t->widget) term_redraw(t);
+}
+
+static void term_clear_images(MtTerm *t) {
+    if (t && t->images && t->images->len) {
+        g_ptr_array_set_size(t->images, 0);
+        if (t->widget) term_redraw(t);
+    }
+}
+
+static void vterm_write_segment(MtTerm *t, const char *data, size_t len) {
+    if (!t || !t->vt || len == 0) return;
+    if (t->images && t->images->len && !t->altscreen) {
+        if (memmem(data, len, "\x1b[2J", 4) || memmem(data, len, "\x1b[3J", 4))
+            term_clear_images(t);
+    }
+    vterm_input_write(t->vt, data, len);
+}
+
+/* Feed PTY bytes to libvterm while intercepting kitty graphics APC sequences. */
+static void term_feed_input(MtTerm *t, const char *data, size_t len) {
+    if (!t || !t->vt || len == 0) return;
+    if (!t->inbuf) {
+        if (!memchr(data, 0x1b, len)) {
+            vterm_write_segment(t, data, len);
+            return;
+        }
+        t->inbuf = g_byte_array_new();
+    }
+    g_byte_array_append(t->inbuf, (const guint8 *)data, (guint)len);
+
+    guint8 *buf = t->inbuf->data;
+    size_t total = t->inbuf->len;
+    size_t i = 0;
+    for (;;) {
+        size_t scan = i;
+        size_t apc = (size_t)-1;
+        while (scan + 2 < total) {
+            guint8 *esc = memchr(buf + scan, 0x1b, total - scan - 2);
+            if (!esc) break;
+            size_t p = (size_t)(esc - buf);
+            if (buf[p + 1] == '_' && buf[p + 2] == 'G') {
+                apc = p;
+                break;
+            }
+            scan = p + 1;
+        }
+        if (apc == (size_t)-1) {
+            size_t keep = 0;
+            if (total >= 2 && buf[total - 2] == 0x1b && buf[total - 1] == '_') keep = 2;
+            else if (total >= 1 && buf[total - 1] == 0x1b) keep = 1;
+            if (total > i + keep) vterm_write_segment(t, (const char *)buf + i, total - i - keep);
+            i = total - keep;
+            break;
+        }
+        if (apc > i) vterm_write_segment(t, (const char *)buf + i, apc - i);
+        size_t end = (size_t)-1;
+        for (size_t j = apc + 3; j + 1 < total; j++) {
+            if (buf[j] == 0x1b && buf[j + 1] == '\\') {
+                end = j;
+                break;
+            }
+        }
+        if (end == (size_t)-1) {
+            if (total - apc > 1024 * 1024) {
+                /* Malformed or oversized: let libvterm ignore it as plain data. */
+                vterm_write_segment(t, (const char *)buf + apc, total - apc);
+                i = total;
+            } else {
+                i = apc;
+            }
+            break;
+        }
+        kitty_graphics_apc(t, (const char *)buf + apc + 3, end - (apc + 3));
+        i = end + 2;
+    }
+    if (i > 0) {
+        size_t remain = total - i;
+        if (remain) memmove(buf, buf + i, remain);
+        g_byte_array_set_size(t->inbuf, (guint)remain);
+    }
+}
+
 static gboolean io_in_cb(GIOChannel *ch, GIOCondition cond, gpointer data) {
     (void)ch;
     MtTerm *t = data;
@@ -441,7 +662,7 @@ static gboolean io_in_cb(GIOChannel *ch, GIOCondition cond, gpointer data) {
         for (;;) {
             ssize_t n = read(t->pty_fd, buf, sizeof buf);
             if (n > 0) {
-                vterm_input_write(t->vt, buf, (size_t)n);
+                term_feed_input(t, buf, (size_t)n);
                 activity = TRUE;
                 if (n < (ssize_t)sizeof buf) {
                     /* try once more, pty often has more */
@@ -1009,6 +1230,7 @@ static gboolean on_draw(GtkWidget *widget, cairo_t *cr, gpointer data) {
         ((t->theme.bg >> 8) & 0xff) / 255.0,
         (t->theme.bg & 0xff) / 255.0, alpha);
     cairo_paint(cr);
+    draw_images(t, cr);
     if (!t->font_desc) return TRUE;
     draw_trail(t, cr);
     PangoLayout *layout = pango_cairo_create_layout(cr);
@@ -1708,6 +1930,8 @@ static void term_free(gpointer data) {
     }
     history_free(t);
     if (t->outbuf) g_byte_array_unref(t->outbuf);
+    if (t->inbuf) g_byte_array_unref(t->inbuf);
+    if (t->images) g_ptr_array_unref(t->images);
     if (t->rowbuf) g_free(t->rowbuf);
     if (t->font_desc) pango_font_description_free(t->font_desc);
     if (t->matches) g_ptr_array_unref(t->matches);
@@ -1734,6 +1958,7 @@ MtTerm *mt_term_new(MtConfig *cfg, const char *cwd, char **argv, MtTermCallbacks
     if (!g_ascii_strcasecmp(cursor_shape_name_from_cfg(cfg), "bar")) t->cursor_shape = 1;
     else if (!g_ascii_strcasecmp(cursor_shape_name_from_cfg(cfg), "underline")) t->cursor_shape = 2;
     t->outbuf = g_byte_array_new();
+    t->images = g_ptr_array_new_with_free_func(mt_image_free);
     if (callbacks) t->cb = *callbacks;
 
     history_init(t);

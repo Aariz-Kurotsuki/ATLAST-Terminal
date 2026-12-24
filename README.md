@@ -28,6 +28,9 @@ no GPU pipeline — just a tiny native window with tabs, splits and a statusline
   is saved to the terminal's own config; Waybar, desktop themes and other apps are untouched.
 - **Kitty-style chrome** — active tabs take the theme's accent colour with a contrasting
   bold label, and the cursor leaves a short, smooth fading trail as it moves.
+- **Kitty graphics images** — `kitty-direct` PNG logos (fastfetch, etc.) render at full
+  resolution through the kitty graphics file/PNG sequences, with a text-safe fallback preset
+  in `contrib/fastfetch/`.
 - **Select-copy everywhere** — drag, double-click a word, triple-click a line, or `Ctrl+Shift+A`
   all copy to both the clipboard and PRIMARY, with a brief “Copied” confirmation.
 - **Safe by construction** — guarded config reads, graceful fallbacks, cached

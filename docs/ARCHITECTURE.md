@@ -40,6 +40,12 @@ rendered cell buffer, a scrollback ring and selection state.
 - **Cursor trail:** `screen_movecursor_cb` records recent cursor cells; a 28 ms timer runs only
   while a trail point is younger than 0.65 s, then stops, so idle CPU stays at zero. Disable with
   `cursor_trail = false`.
+- **Images (kitty graphics):** `term_feed_input` scans PTY output for `ESC _ G` APC sequences
+  before libvterm sees them. `kitty_graphics_apc` accepts transmit-and-display (`a=T`) with
+  direct file paths (`t=f`, as sent by fastfetch `kitty-direct`) or direct PNG data (`t=d`),
+  decodes the image with GdkPixbuf and places it at the cursor cell for `c`×`r` cells. Images
+  are anchored to combined scrollback rows, hidden on the alternate screen, cleared by
+  `CSI 2J`/`3J`, capped at 16, and drawn beneath the text grid.
 - **Selection:** every selection gesture runs `selection_copy_if_enabled()`, which publishes the
   text to both `CLIPBOARD` and `PRIMARY` and notifies the window so it can show the “Copied” HUD.
 
