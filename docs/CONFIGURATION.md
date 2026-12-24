@@ -21,7 +21,7 @@ config silently falls back to defaults.
 | `shell` | `$SHELL` | Shell for new tabs/splits/windows |
 | `cursor_shape` | `block` | `block`, `bar`, `underline` |
 | `cursor_blink` | `true` | Boolean |
-| `cursor_trail` | `false` | Optional fading cursor trail (Boolean) |
+| `cursor_trail` | `true` | Smooth fading cursor trail; drawn as a subtle underline/bar, never a ghost cursor (Boolean) |
 | `copy_on_select` | `true` | Copy on drag/double-click/triple-click/select-all |
 | `scroll_lines` | `3` | Lines per wheel tick (1–50) |
 | `bell` | `audible` | `off`, `audible`, `visual` |

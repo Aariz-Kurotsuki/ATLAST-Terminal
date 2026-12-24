@@ -27,7 +27,7 @@ no GPU pipeline — just a tiny native window with tabs, splits and a statusline
   `gruvbox` live from menu → **Theme**. The choice applies to every ATLAS-Terminal window and
   is saved to the terminal's own config; Waybar, desktop themes and other apps are untouched.
 - **Kitty-style chrome** — active tabs take the theme's accent colour with a contrasting
-  bold label; an optional fading cursor trail can be enabled with `cursor_trail = true`.
+  bold label, and the cursor leaves a short, smooth fading underline trail as it moves.
 - **Kitty graphics images** — `kitty-direct` PNG logos (fastfetch, etc.) render at full
   resolution through the kitty graphics file/PNG sequences, with a text-safe fallback preset
   in `contrib/fastfetch/`.

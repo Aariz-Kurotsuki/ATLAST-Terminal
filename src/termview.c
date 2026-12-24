@@ -1126,10 +1126,11 @@ static void draw_trail(MtTerm *t, cairo_t *cr) {
     int shape = t->cursor_shape;
     for (int i = 0; i < t->trail_len; i++) {
         const MtTrailPoint *p = &t->trail[i];
+        if (p->row == t->cursor_row && p->col == t->cursor_col) continue;
         double age = (double)(now - p->born_us) / G_USEC_PER_SEC;
         if (age < 0.0 || age >= MT_TRAIL_DECAY) continue;
         double k = 1.0 - age / MT_TRAIL_DECAY;
-        double alpha = 0.30 * k * k;
+        double alpha = 0.42 * k * k;
         double x = pad + p->col * t->cell_w;
         double y = pad + p->row * t->cell_h;
         double r = ((t->theme.cursor >> 16) & 0xff) / 255.0;
@@ -1137,15 +1138,13 @@ static void draw_trail(MtTerm *t, cairo_t *cr) {
         double b = (t->theme.cursor & 0xff) / 255.0;
         cairo_set_source_rgba(cr, r, g, b, alpha);
         if (shape == 1) {
-            double w = 2.0 + 2.0 * k;
-            cairo_rectangle(cr, floor(x), floor(y), w, ceil(t->cell_h));
-        } else if (shape == 2) {
-            double h = 2.0 + 2.0 * k;
-            cairo_rectangle(cr, floor(x), floor(y + t->cell_h - h), ceil(t->cell_w), h);
+            /* Bar cursor: fading vertical hairline, thinner than the cursor. */
+            double w = 1.0 + 1.0 * k;
+            cairo_rectangle(cr, floor(x), floor(y + 1.0), w, ceil(t->cell_h) - 2.0);
         } else {
-            double inset = (1.0 - k) * 1.5;
-            cairo_rectangle(cr, floor(x) + inset, floor(y) + inset,
-                            ceil(t->cell_w) - inset * 2.0, ceil(t->cell_h) - inset * 2.0);
+            /* Block/underline cursor: fading underline, never a fake block cursor. */
+            double h = 1.0 + 1.5 * k;
+            cairo_rectangle(cr, floor(x), floor(y + t->cell_h - h), ceil(t->cell_w), h);
         }
         cairo_fill(cr);
     }

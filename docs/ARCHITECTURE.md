@@ -38,8 +38,9 @@ rendered cell buffer, a scrollback ring and selection state.
 - **Rendering:** Cairo/Pango draws rows, selection, cursor, cursor trail and the bell flash.
   Background alpha comes from the configured `opacity` so the whole surface stays RGBA.
 - **Cursor trail:** `screen_movecursor_cb` records recent cursor cells; a 28 ms timer runs only
-  while a trail point is younger than 0.65 s, then stops, so idle CPU stays at zero. It is
-  opt-in (`cursor_trail = true`) and off by default so normal typing never leaves ghost cursors.
+  while a trail point is younger than 0.65 s, then stops, so idle CPU stays at zero. The trail
+  is drawn as a thin fading underline (or hairline for bar cursors) and skips the live cursor
+  cell, so it never reads as a second cursor. Disable with `cursor_trail = false`.
 - **Images (kitty graphics):** `term_feed_input` scans PTY output for `ESC _ G` APC sequences
   before libvterm sees them. `kitty_graphics_apc` accepts transmit-and-display (`a=T`) with
   direct file paths (`t=f`, as sent by fastfetch `kitty-direct`) or direct PNG data (`t=d`),

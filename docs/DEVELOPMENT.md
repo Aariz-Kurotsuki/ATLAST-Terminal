@@ -49,8 +49,8 @@ Useful checks:
   `theme = nord` is written to the config (other lines preserved), and `status.json` reports
   `"theme":"nord"`. Nothing outside the terminal config changes.
 - **Tabs/cursor trail:** the active tab is filled with the theme accent and readable in every
-  theme; typing leaves no ghost cursors by default. With `cursor_trail = true`, moving the cursor
-  leaves a short fading trail and idle CPU returns to zero.
+  theme; moving the cursor leaves a subtle fading underline trail (never a ghost block cursor)
+  and idle CPU returns to zero.
 - **Fastfetch:** `contrib/fastfetch/` has a text-only preset that wraps no lines under the logo
   at the default 920 px window width. A config using `"logo": { "type": "kitty-direct" }` should
   show the PNG crisply at full resolution; scrolling moves it with the text and `clear` removes it.
