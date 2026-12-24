@@ -26,6 +26,8 @@ no GPU pipeline — just a tiny native window with tabs, splits and a statusline
 - **Terminal-only themes** — switch between `atlas`, `dracula`, `catppuccin`, `nord` and
   `gruvbox` live from menu → **Theme**. The choice applies to every ATLAS-Terminal window and
   is saved to the terminal's own config; Waybar, desktop themes and other apps are untouched.
+- **Kitty-style chrome** — active tabs take the theme's accent colour with a contrasting
+  bold label, and the cursor leaves a short, smooth fading trail as it moves.
 - **Select-copy everywhere** — drag, double-click a word, triple-click a line, or `Ctrl+Shift+A`
   all copy to both the clipboard and PRIMARY, with a brief “Copied” confirmation.
 - **Safe by construction** — guarded config reads, graceful fallbacks, cached
@@ -72,6 +74,7 @@ atlas-terminal --help
 | [docs/CONFIGURATION.md](docs/CONFIGURATION.md) | All config keys, defaults, themes and overrides |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | How the code is laid out and why |
 | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | Building, testing, design rules, roadmap |
+| [contrib/fastfetch/](contrib/fastfetch/README.md) | Terminal-safe fastfetch preset (ANSI logo, no kitty graphics) |
 
 ## Project layout
 

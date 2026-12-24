@@ -48,6 +48,10 @@ Useful checks:
 - **Theme menu:** open menu → **Theme**, pick `nord`; the colors and statusline update live,
   `theme = nord` is written to the config (other lines preserved), and `status.json` reports
   `"theme":"nord"`. Nothing outside the terminal config changes.
+- **Tabs/cursor trail:** the active tab is filled with the theme accent and readable in every
+  theme; moving the cursor leaves a short fading trail and idle CPU returns to zero.
+- **Fastfetch:** `contrib/fastfetch/` has a preset that avoids kitty graphics and wraps no lines
+  under the logo; test it at the default 920 px window width.
 - **Shell tools:** `atfind --version` should run from a new tab without path setup.
 
 ## Code map

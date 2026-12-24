@@ -731,6 +731,7 @@ static void menu_reload_config(GtkButton *b, gpointer data) {
     cfg->scrollback = fresh->scrollback;
     cfg->padding = fresh->padding;
     cfg->cursor_blink = fresh->cursor_blink;
+    cfg->cursor_trail = fresh->cursor_trail;
     cfg->copy_on_select = fresh->copy_on_select;
     cfg->scroll_lines = fresh->scroll_lines;
     cfg->bell = fresh->bell;
@@ -1044,13 +1045,39 @@ static const char *rgba_css(guint32 c, double alpha) {
     return buf;
 }
 
+static double linear_channel(guint32 c) {
+    double v = c / 255.0;
+    return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4);
+}
+
+static double relative_luminance(guint32 rgb) {
+    return 0.2126 * linear_channel((rgb >> 16) & 0xff) +
+           0.7152 * linear_channel((rgb >> 8) & 0xff) +
+           0.0722 * linear_channel(rgb & 0xff);
+}
+
+static guint32 contrast_text(guint32 background, guint32 dark, guint32 light) {
+    double lb = relative_luminance(background) + 0.05;
+    double ld = relative_luminance(dark) + 0.05;
+    double ll = relative_luminance(light) + 0.05;
+    double cd = lb > ld ? lb / ld : ld / lb;
+    double cl = lb > ll ? lb / ll : ll / lb;
+    return cl > cd ? light : dark;
+}
+
 static void install_css(const MtTheme *theme, double opacity) {
     if (opacity <= 0.0 || opacity > 1.0) opacity = 1.0;
     double chrome_alpha = opacity + 0.14;
     if (chrome_alpha > 1.0) chrome_alpha = 1.0;
     guint32 bg = theme->bg, fg = theme->fg, accent = theme->cursor;
-    guint32 header = mix_color(bg, 0xffffff, 0.035);
-    guint32 border = mix_color(bg, 0xffffff, 0.11);
+    /* Kitty-style accent tab: use the theme's ANSI blue/accent colour with a
+     * contrasting foreground so active tabs are clearly readable per theme. */
+    guint32 tab_accent = theme->palette[4] ? theme->palette[4] : accent;
+    guint32 tab_fg = contrast_text(tab_accent, bg, 0xffffff);
+    guint32 tab_inactive = mix_color(bg, tab_accent, 0.16);
+    guint32 tab_hover = mix_color(bg, tab_accent, 0.28);
+    guint32 header = mix_color(bg, tab_accent, 0.10);
+    guint32 border = mix_color(bg, tab_accent, 0.30);
     guint32 hover = mix_color(bg, 0xffffff, 0.08);
     guint32 pressed = mix_color(bg, 0xffffff, 0.16);
     guint32 popbg = mix_color(bg, 0xffffff, 0.05);
@@ -1064,13 +1091,15 @@ static void install_css(const MtTheme *theme, double opacity) {
     CSS_LINE("window, window.background, notebook, notebook > stack, notebook > stack:not(:only-child), scrolledwindow, viewport { background-color: transparent; }");
     CSS_LINE("notebook { background-color: transparent; }");
     CSS_LINE("notebook > header { background-color: %s; border-bottom: 1px solid %s; box-shadow: none; }", rgba_css(header, chrome_alpha), rgba_css(border, chrome_alpha));
-    CSS_LINE("notebook > header.top > tabs { margin: 0; padding: 4px 6px 0 6px; }");
-    CSS_LINE("notebook > header.top > tabs > tab { background-color: transparent; color: %s; padding: 5px 14px 6px 14px; margin: 0 2px; border: none; border-radius: 8px 8px 0 0; box-shadow: none; outline: none; min-height: 22px; }", hex_color(dimfg));
-    CSS_LINE("notebook > header.top > tabs > tab:hover { background-color: %s; color: %s; }", rgba_css(hover, chrome_alpha), hex_color(fg));
-    CSS_LINE("notebook > header.top > tabs > tab:checked { background-color: %s; color: %s; box-shadow: inset 0 -2px 0 %s; }", rgba_css(mix_color(bg, 0xffffff, 0.02), chrome_alpha), hex_color(accent), hex_color(accent));
+    CSS_LINE("notebook > header.top > tabs { margin: 0; padding: 5px 6px 0 6px; }");
+    CSS_LINE("notebook > header.top > tabs > tab { background-color: %s; color: %s; padding: 5px 14px 5px 14px; margin: 0 2px; border: none; border-radius: 8px 8px 0 0; box-shadow: none; outline: none; min-height: 22px; }", rgba_css(tab_inactive, chrome_alpha), hex_color(fg));
+    CSS_LINE("notebook > header.top > tabs > tab:hover { background-color: %s; color: %s; }", rgba_css(tab_hover, chrome_alpha), hex_color(fg));
+    CSS_LINE("notebook > header.top > tabs > tab:checked { background-color: %s; color: %s; font-weight: bold; box-shadow: none; }", rgba_css(tab_accent, chrome_alpha), hex_color(tab_fg));
+    CSS_LINE("notebook > header.top > tabs > tab:checked label { color: %s; }", hex_color(tab_fg));
     CSS_LINE("notebook > header.top > tabs > tab button { min-width: 18px; min-height: 18px; padding: 0; margin-left: 4px; color: %s; opacity: 0; transition: opacity 120ms ease-out; }", hex_color(dimfg));
+    CSS_LINE("notebook > header.top > tabs > tab:checked button { color: %s; }", hex_color(tab_fg));
     CSS_LINE("notebook > header.top > tabs > tab:hover button, notebook > header.top > tabs > tab button:hover { opacity: 1; }");
-    CSS_LINE("notebook > header.top > tabs > tab:hover button:hover { color: %s; background-color: transparent; box-shadow: none; }", hex_color(accent));
+    CSS_LINE("notebook > header.top > tabs > tab button:hover { color: %s; background-color: transparent; box-shadow: none; }", hex_color(theme->palette[1]));
     CSS_LINE("notebook > header.top > tabs > tab:hover button:active { background-color: %s; }", hex_color(pressed));
     CSS_LINE("notebook > stack:not(:only-child) { background-color: transparent; }");
     CSS_LINE("notebook header button, notebook header menubutton > button { background: transparent; border: none; box-shadow: none; color: %s; min-width: 28px; min-height: 28px; padding: 2px 8px; }", hex_color(midfg));

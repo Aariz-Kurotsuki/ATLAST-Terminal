@@ -35,8 +35,11 @@ rendered cell buffer, a scrollback ring and selection state.
   double-click word, triple-click line, shift-extend and scroll.
 - **Output:** `io_in_cb` feeds the PTY into libvterm and flushes damage. Each read batch fires
   `on_activity` once, which drives the statusline resonance wave.
-- **Rendering:** Cairo/Pango draws rows, selection, cursor and the bell flash. Background alpha
-  comes from the configured `opacity` so the whole surface stays RGBA.
+- **Rendering:** Cairo/Pango draws rows, selection, cursor, cursor trail and the bell flash.
+  Background alpha comes from the configured `opacity` so the whole surface stays RGBA.
+- **Cursor trail:** `screen_movecursor_cb` records recent cursor cells; a 28 ms timer runs only
+  while a trail point is younger than 0.65 s, then stops, so idle CPU stays at zero. Disable with
+  `cursor_trail = false`.
 - **Selection:** every selection gesture runs `selection_copy_if_enabled()`, which publishes the
   text to both `CLIPBOARD` and `PRIMARY` and notifies the window so it can show the “Copied” HUD.
 
@@ -47,6 +50,9 @@ rendered cell buffer, a scrollback ring and selection state.
 - Generates one CSS provider per palette (`install_css`) covering tabs, buttons, popovers,
   menus, the search entry, the statusline and the HUD; translucent chrome uses RGBA so the
   compositor blur shows through.
+- **Tabs:** the active tab is filled with the theme's ANSI accent (`palette[4]`) and a
+  contrast-checked foreground (dark or white) so every built-in theme stays readable; inactive
+  tabs and the header are tinted from the same accent.
 - **Theme menu:** `apply_theme_choice()` updates `cfg->theme` on every window of the process,
   re-applies CSS, refreshes the cached statusline theme (and therefore the status file) and
   saves the choice via `mt_config_save_theme()`. It never writes outside the terminal config.
@@ -69,8 +75,9 @@ rendered cell buffer, a scrollback ring and selection state.
 
 ## Extension points
 
-- **New theme:** add an `MtTheme` in `config.c`, a branch in `mt_theme_lookup()`, and the name
-  to `THEME_NAMES` in `main.c` so it appears in the Theme menu.
+- **New theme:** add an `MtTheme` in `config.c` (palette index 4 is the tab accent), a branch
+  in `mt_theme_lookup()`, and the name to `THEME_NAMES` in `main.c` so it appears in the Theme
+  menu.
 - **New statusline segment:** add a label in `mt_build_window_ui()` and populate it in
   `statusline_update()` (cache anything that touches the filesystem).
 - **New shortcut:** add the branch in `window_key_press()` and list the key in

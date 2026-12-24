@@ -35,6 +35,18 @@ typedef struct {
     int end_col;
 } MtMatch;
 
+/* Kitty-style smooth cursor trail: recent cursor cells fade out. */
+#define MT_TRAIL_MAX 16
+#define MT_TRAIL_DECAY 0.65 /* seconds (kitty cursor_trail_decay 0.12 0.65) */
+#define MT_TRAIL_FRAME_MS 28
+
+typedef struct {
+    int row, col;
+    gint64 born_us;
+} MtTrailPoint;
+
+
+
 struct MtTerm {
     MtConfig *cfg;
     MtTheme theme;
@@ -69,6 +81,10 @@ struct MtTerm {
     gboolean blink_on;
     int cursor_row, cursor_col;
     gboolean altscreen;
+    MtTrailPoint trail[MT_TRAIL_MAX];
+    int trail_len;
+    guint trail_timer;
+
 
     History hist;
     int scroll_offset;
@@ -98,6 +114,8 @@ static void term_redraw(MtTerm *t);
 static void term_search_recompute(MtTerm *t);
 static char *term_get_selection_text(MtTerm *t);
 static void term_scroll_to_offset(MtTerm *t, int offset);
+static void term_trail_push(MtTerm *t, int row, int col);
+static gboolean term_trail_tick(gpointer data);
 
 static void default_cell(VTermScreenCell *c) {
     memset(c, 0, sizeof *c);
@@ -309,6 +327,8 @@ static int screen_movecursor_cb(VTermPos pos, VTermPos oldpos, int visible, void
     (void)oldpos;
     MtTerm *t = user;
     if (!t) return 1;
+    if ((pos.row != t->cursor_row || pos.col != t->cursor_col) && pos.row >= 0 && pos.col >= 0)
+        term_trail_push(t, pos.row, pos.col);
     t->cursor_row = pos.row;
     t->cursor_col = pos.col;
     if (visible >= 0) t->cursor_visible = visible != 0;
@@ -878,6 +898,77 @@ static void draw_row(MtTerm *t, cairo_t *cr, PangoLayout *layout, long combined_
     g_string_free(run, TRUE);
 }
 
+static void draw_trail(MtTerm *t, cairo_t *cr) {
+    if (!t || t->trail_len <= 0 || t->scroll_offset > 0 || !t->cfg || !t->cfg->cursor_trail) return;
+    gint64 now = g_get_monotonic_time();
+    double pad = t->cfg->padding;
+    int shape = t->cursor_shape;
+    for (int i = 0; i < t->trail_len; i++) {
+        const MtTrailPoint *p = &t->trail[i];
+        double age = (double)(now - p->born_us) / G_USEC_PER_SEC;
+        if (age < 0.0 || age >= MT_TRAIL_DECAY) continue;
+        double k = 1.0 - age / MT_TRAIL_DECAY;
+        double alpha = 0.30 * k * k;
+        double x = pad + p->col * t->cell_w;
+        double y = pad + p->row * t->cell_h;
+        double r = ((t->theme.cursor >> 16) & 0xff) / 255.0;
+        double g = ((t->theme.cursor >> 8) & 0xff) / 255.0;
+        double b = (t->theme.cursor & 0xff) / 255.0;
+        cairo_set_source_rgba(cr, r, g, b, alpha);
+        if (shape == 1) {
+            double w = 2.0 + 2.0 * k;
+            cairo_rectangle(cr, floor(x), floor(y), w, ceil(t->cell_h));
+        } else if (shape == 2) {
+            double h = 2.0 + 2.0 * k;
+            cairo_rectangle(cr, floor(x), floor(y + t->cell_h - h), ceil(t->cell_w), h);
+        } else {
+            double inset = (1.0 - k) * 1.5;
+            cairo_rectangle(cr, floor(x) + inset, floor(y) + inset,
+                            ceil(t->cell_w) - inset * 2.0, ceil(t->cell_h) - inset * 2.0);
+        }
+        cairo_fill(cr);
+    }
+    cairo_set_source_rgb(cr, 0, 0, 0);
+}
+
+static void term_trail_push(MtTerm *t, int row, int col) {
+    if (!t || !t->cfg || !t->cfg->cursor_trail) return;
+    gint64 now = g_get_monotonic_time();
+    if (t->trail_len > 0) {
+        MtTrailPoint *last = &t->trail[t->trail_len - 1];
+        if (last->row == row && last->col == col) return;
+        double age = (double)(now - last->born_us) / G_USEC_PER_SEC;
+        if (age >= MT_TRAIL_DECAY) t->trail_len = 0;
+    }
+    if (t->trail_len >= MT_TRAIL_MAX) {
+        memmove(t->trail, t->trail + 1, sizeof(t->trail[0]) * (MT_TRAIL_MAX - 1));
+        t->trail_len = MT_TRAIL_MAX - 1;
+    }
+    t->trail[t->trail_len].row = row;
+    t->trail[t->trail_len].col = col;
+    t->trail[t->trail_len].born_us = now;
+    t->trail_len++;
+    if (!t->trail_timer) t->trail_timer = g_timeout_add(MT_TRAIL_FRAME_MS, term_trail_tick, t);
+}
+
+static gboolean term_trail_tick(gpointer data) {
+    MtTerm *t = data;
+    if (!t || t->dead) { if (t) t->trail_timer = 0; return G_SOURCE_REMOVE; }
+    gint64 now = g_get_monotonic_time();
+    int keep = 0;
+    for (int i = 0; i < t->trail_len; i++) {
+        double age = (double)(now - t->trail[i].born_us) / G_USEC_PER_SEC;
+        if (age < MT_TRAIL_DECAY) t->trail[keep++] = t->trail[i];
+    }
+    t->trail_len = keep;
+    term_redraw(t);
+    if (keep == 0) {
+        t->trail_timer = 0;
+        return G_SOURCE_REMOVE;
+    }
+    return G_SOURCE_CONTINUE;
+}
+
 static void draw_cursor(MtTerm *t, cairo_t *cr) {
     if (t->scroll_offset > 0) return;
     if (!t->cursor_visible) return;
@@ -919,6 +1010,7 @@ static gboolean on_draw(GtkWidget *widget, cairo_t *cr, gpointer data) {
         (t->theme.bg & 0xff) / 255.0, alpha);
     cairo_paint(cr);
     if (!t->font_desc) return TRUE;
+    draw_trail(t, cr);
     PangoLayout *layout = pango_cairo_create_layout(cr);
     pango_layout_set_font_description(layout, t->font_desc);
     long top = (long)t->hist.count - t->scroll_offset;
@@ -1588,6 +1680,10 @@ static void term_free(gpointer data) {
     if (t->flash_timer) {
         g_source_remove(t->flash_timer);
         t->flash_timer = 0;
+    }
+    if (t->trail_timer) {
+        g_source_remove(t->trail_timer);
+        t->trail_timer = 0;
     }
     if (t->io_watch) { g_source_remove(t->io_watch); t->io_watch = 0; }
     if (t->io_out_watch) { g_source_remove(t->io_out_watch); t->io_out_watch = 0; }

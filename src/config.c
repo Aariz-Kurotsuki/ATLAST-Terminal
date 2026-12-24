@@ -133,6 +133,7 @@ MtConfig *mt_config_load_from(const char *path) {
     cfg->theme_name = g_strdup("atlas");
     cfg->cursor_shape = g_strdup("block");
     cfg->cursor_blink = TRUE;
+    cfg->cursor_trail = TRUE;
     cfg->copy_on_select = TRUE;
     cfg->scroll_lines = 3;
     cfg->bell = 1;
@@ -176,6 +177,8 @@ MtConfig *mt_config_load_from(const char *path) {
                 g_free(cfg->cursor_shape); cfg->cursor_shape = g_strdup(val);
             } else if (!g_ascii_strcasecmp(key, "cursor_blink")) {
                 cfg->cursor_blink = parse_bool(val, cfg->cursor_blink);
+            } else if (!g_ascii_strcasecmp(key, "cursor_trail")) {
+                cfg->cursor_trail = parse_bool(val, cfg->cursor_trail);
             } else if (!g_ascii_strcasecmp(key, "copy_on_select")) {
                 cfg->copy_on_select = parse_bool(val, cfg->copy_on_select);
             } else if (!g_ascii_strcasecmp(key, "scroll_lines")) {

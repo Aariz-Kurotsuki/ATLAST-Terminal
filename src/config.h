@@ -19,6 +19,7 @@ typedef struct {
     char *theme_name;
     char *cursor_shape;
     gboolean cursor_blink;
+    gboolean cursor_trail;     /* smooth fading cursor trail */
     gboolean copy_on_select;
     int scroll_lines;          /* lines per wheel tick */
     int bell;                  /* 0 off, 1 audible, 2 visual */
