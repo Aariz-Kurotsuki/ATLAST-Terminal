@@ -330,6 +330,7 @@ static int screen_damage_cb(VTermRect rect, void *user) {
 static int screen_moverect_cb(VTermRect dest, VTermRect src, void *user) {
     (void)dest; (void)src;
     MtTerm *t = user;
+    if (t) t->trail_len = 0;
     if (t && t->widget) term_redraw(t);
     return 1;
 }
@@ -338,8 +339,8 @@ static int screen_movecursor_cb(VTermPos pos, VTermPos oldpos, int visible, void
     (void)oldpos;
     MtTerm *t = user;
     if (!t) return 1;
-    if ((pos.row != t->cursor_row || pos.col != t->cursor_col) && pos.row >= 0 && pos.col >= 0)
-        term_trail_push(t, pos.row, pos.col);
+    /* Trail points are recorded from user key presses, not from cursor moves
+     * made by programs redrawing prompts or suggestions. */
     t->cursor_row = pos.row;
     t->cursor_col = pos.col;
     if (visible >= 0) t->cursor_visible = visible != 0;
@@ -569,10 +570,17 @@ static void kitty_graphics_apc(MtTerm *t, const char *data, size_t len) {
 }
 
 static void term_clear_images(MtTerm *t) {
-    if (t && t->images && t->images->len) {
+    if (!t) return;
+    gboolean changed = FALSE;
+    if (t->images && t->images->len) {
         g_ptr_array_set_size(t->images, 0);
-        if (t->widget) term_redraw(t);
+        changed = TRUE;
     }
+    if (t->trail_len) {
+        t->trail_len = 0;
+        changed = TRUE;
+    }
+    if (changed && t->widget) term_redraw(t);
 }
 
 static void vterm_write_segment(MtTerm *t, const char *data, size_t len) {
@@ -1626,6 +1634,8 @@ static gboolean on_key_press(GtkWidget *widget, GdkEventKey *ev, gpointer data) 
     }
     if (uc == 0) return FALSE;
     VTermModifier umod = mod & (VTERM_MOD_CTRL | VTERM_MOD_ALT);
+    if (!ctrl && !alt && uc != 0)
+        term_trail_push(t, t->cursor_row, t->cursor_col);
     vterm_keyboard_unichar(t->vt, uc, umod);
     vterm_screen_flush_damage(t->screen);
     term_redraw(t);
