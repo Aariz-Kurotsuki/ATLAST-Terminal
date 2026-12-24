@@ -133,7 +133,7 @@ MtConfig *mt_config_load_from(const char *path) {
     cfg->theme_name = g_strdup("atlas");
     cfg->cursor_shape = g_strdup("block");
     cfg->cursor_blink = TRUE;
-    cfg->cursor_trail = TRUE;
+    cfg->cursor_trail = FALSE;
     cfg->copy_on_select = TRUE;
     cfg->scroll_lines = 3;
     cfg->bell = 1;
