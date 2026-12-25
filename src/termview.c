@@ -1070,6 +1070,26 @@ static void term_redraw(MtTerm *t) {
     if (t && t->widget && !t->dead) gtk_widget_queue_draw(t->widget);
 }
 
+/* Blinking only changes the cursor cell; repaint that small rectangle instead
+ * of the whole grid. on_draw() skips rows outside the cairo clip. */
+static void term_redraw_cursor(MtTerm *t) {
+    if (!t || !t->widget || t->dead || !t->cfg) return;
+    if (t->scroll_offset > 0 || t->cursor_row < 0 || t->cursor_row >= t->rows ||
+        t->cursor_col < 0 || t->cursor_col >= t->cols) {
+        term_redraw(t);
+        return;
+    }
+    double x = t->cfg->padding + t->cursor_col * t->cell_w;
+    double y = t->cfg->padding + t->cursor_row * t->cell_h;
+    int rx = (int)floor(x) - 2;
+    int ry = (int)floor(y) - 2;
+    int rw = (int)ceil(t->cell_w) + 4;
+    int rh = (int)ceil(t->cell_h) + 4;
+    if (rx < 0) rx = 0;
+    if (ry < 0) ry = 0;
+    gtk_widget_queue_draw_area(t->widget, rx, ry, rw, rh);
+}
+
 static void term_resize_grid(MtTerm *t) {
     int w = gtk_widget_get_allocated_width(t->widget);
     int h = gtk_widget_get_allocated_height(t->widget);
@@ -1465,7 +1485,12 @@ static gboolean on_draw(GtkWidget *widget, cairo_t *cr, gpointer data) {
     PangoLayout *layout = pango_cairo_create_layout(cr);
     pango_layout_set_font_description(layout, t->font_desc);
     long top = (long)t->hist.count - t->scroll_offset;
+    double clip_x1, clip_y1, clip_x2, clip_y2;
+    cairo_clip_extents(cr, &clip_x1, &clip_y1, &clip_x2, &clip_y2);
+    double pad_top = t->cfg ? t->cfg->padding : 0.0;
     for (int r = 0; r < t->rows; r++) {
+        double row_top = pad_top + r * t->cell_h;
+        if (row_top + t->cell_h < clip_y1 || row_top > clip_y2) continue;
         draw_row(t, cr, layout, top + r, r);
     }
     g_object_unref(layout);
@@ -2198,15 +2223,19 @@ static gboolean on_scroll(GtkWidget *widget, GdkEventScroll *ev, gpointer data) 
 static gboolean blink_tick(gpointer data) {
     MtTerm *t = data;
     if (t->dead) return G_SOURCE_REMOVE;
+    if (!t->widget || !gtk_widget_get_mapped(t->widget)) {
+        t->blink_on = TRUE;
+        return G_SOURCE_CONTINUE;
+    }
     if (!t->blink_enabled || !t->focused || t->scroll_offset > 0) {
         if (!t->blink_on) {
             t->blink_on = TRUE;
-            term_redraw(t);
+            term_redraw_cursor(t);
         }
         return G_SOURCE_CONTINUE;
     }
     t->blink_on = !t->blink_on;
-    term_redraw(t);
+    term_redraw_cursor(t);
     return G_SOURCE_CONTINUE;
 }
 

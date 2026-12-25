@@ -1513,7 +1513,11 @@ static void statusline_update(MtWindow *win) {
     char *clock = now ? g_date_time_format(now, "%H:%M") : NULL;
     char *meta = g_strdup_printf("%s  ·  %s",
         win->status_theme_cache ? win->status_theme_cache : "atlas", clock ? clock : "");
-    if (win->status_meta) gtk_label_set_text(GTK_LABEL(win->status_meta), meta);
+    if (win->status_meta) {
+        const char *cur = gtk_label_get_text(GTK_LABEL(win->status_meta));
+        if (g_strcmp0(cur, meta) != 0)
+            gtk_label_set_text(GTK_LABEL(win->status_meta), meta);
+    }
     g_free(meta);
     g_free(clock);
     if (now) g_date_time_unref(now);
@@ -1524,6 +1528,13 @@ static gboolean status_tick(gpointer data) {
     if (!win || !win->statusline) {
         if (win) win->status_timer = 0;
         return G_SOURCE_REMOVE;
+    }
+    /* Hidden or minimized windows need no label refresh; force a full probe
+     * on the first tick after the window is mapped again. */
+    if (!win->window || !gtk_widget_get_visible(win->window) ||
+        !gtk_widget_get_mapped(win->window)) {
+        win->status_tick_n = 4;
+        return G_SOURCE_CONTINUE;
     }
     win->status_tick_n++;
     statusline_update(win);

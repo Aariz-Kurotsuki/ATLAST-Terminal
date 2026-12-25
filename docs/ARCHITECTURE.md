@@ -36,8 +36,11 @@ rendered cell buffer, a scrollback ring and selection state.
 - **Output:** `io_in_cb` feeds the PTY into libvterm and flushes damage. Each read batch fires
   `on_activity` once, which drives the statusline resonance wave.
 - **Rendering:** Cairo/Pango draws rows, selection, cursor, cursor trail and the bell flash.
-  The terminal canvas is always painted opaque; only the CSS-styled tab header and search
-  bar take `header_transparency` (legacy `opacity` maps onto it at load).
+  `on_draw()` reads the cairo clip extents and skips rows outside the exposed region, so the
+  cursor blink timer (`term_redraw_cursor`) queues only the cursor cell instead of repainting
+  the whole grid; unmapped widgets skip blink redraws entirely. The terminal canvas is always
+  painted opaque; only the CSS-styled tab header and search bar take `header_transparency`
+  (legacy `opacity` maps onto it at load).
 - **Cursor trail:** `on_key_press` records the current cell before passing typed characters or
   editing keys (Backspace, Delete, arrows, Home/End) to libvterm, so program cursor repaints
   (fish prompts/autosuggestions, etc.) never create trail marks. A 28 ms timer runs only while a trail point is younger than 0.65 s, then stops, so idle
@@ -83,7 +86,9 @@ rendered cell buffer, a scrollback ring and selection state.
   re-applies CSS, refreshes the cached statusline theme (and therefore the status file) and
   saves the choice via `mt_config_save_theme()`. It never writes outside the terminal config.
 - **Statusline:** a 1 Hz timer updates only the clock; cwd, git branch and theme are cached and
-  the filesystem probes run on cwd changes or every fifth tick. The resonance wave is a 12 px
+  the filesystem probes run on cwd changes or every fifth tick. Labels are updated only when
+  their text changes, and the tick is skipped entirely while the window is hidden or unmapped
+  (the first visible tick does a full probe). The resonance wave is a 12 px
   `GtkDrawingArea` that only animates for ~0.5 s after output.
 - **Header glass:** `install_css()` computes the alpha for the tab header/tabs and search bar
   from `header_transparency` only when the screen is composited (or `ATLAS_TERMINAL_GLASS=1`);
