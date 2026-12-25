@@ -52,14 +52,21 @@ sudo pacman -S --needed base-devel gtk3 libvterm
 git clone git@github.com:Aariz-Kurotsuki/ATLAST-Terminal.git
 cd ATLAST-Terminal
 make
-make install        # ~/.local/bin, ~/.local/share/applications, hicolor icon
+make install        # per-user default: ~/.local (no sudo)
 ```
 
-`make install` puts `atlas-terminal` in `~/.local/bin`. To make it available system-wide, symlink it:
+`make install` puts the binary, desktop entry and hicolor icons under
+`~/.local` and refreshes the user menu/icon caches. For a system-wide
+install (or packaging), override `PREFIX`/`DESTDIR`:
 
 ```sh
-sudo ln -sf ~/.local/bin/atlas-terminal /usr/local/bin/atlas-terminal
+sudo make install PREFIX=/usr/local         # /usr/local system-wide
+make install DESTDIR=/tmp/pkg PREFIX=/usr   # staged packaging install
+sudo make uninstall PREFIX=/usr/local       # remove system-wide files
 ```
+
+Menu/icon caches are refreshed only for real (non-staged) installs when
+`update-desktop-database` / `gtk-update-icon-cache` are available.
 
 ## Quick start
 

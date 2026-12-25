@@ -20,24 +20,44 @@ src/%.o: src/%.c src/config.h src/termview.h
 clean:
 	rm -f $(OBJ) $(BIN)
 
-ICONROOT = $(HOME)/.local/share/icons/hicolor
+PREFIX ?= $(HOME)/.local
+BINDIR ?= $(PREFIX)/bin
+DATADIR ?= $(PREFIX)/share
+APPDIR ?= $(DATADIR)/applications
+ICONROOT ?= $(DATADIR)/icons/hicolor
 ICONSIZES = 16 24 32 48 64 128 256 512
 
 install: $(BIN)
-	install -Dm755 $(BIN) $(HOME)/.local/bin/atlas-terminal
-	install -Dm644 atlas-terminal.desktop $(HOME)/.local/share/applications/atlas-terminal.desktop
+	install -Dm755 $(BIN) "$(DESTDIR)$(BINDIR)/atlas-terminal"
+	install -Dm644 atlas-terminal.desktop "$(DESTDIR)$(APPDIR)/atlas-terminal.desktop"
 	@for s in $(ICONSIZES); do \
 	  install -Dm644 "icons/$${s}x$${s}/apps/atlas-terminal.png" \
-	    "$(ICONROOT)/$${s}x$${s}/apps/atlas-terminal.png"; \
+	    "$(DESTDIR)$(ICONROOT)/$${s}x$${s}/apps/atlas-terminal.png"; \
 	done
-	@rm -f "$(ICONROOT)/scalable/apps/atlas-terminal.svg"
-	-update-desktop-database $(HOME)/.local/share/applications 2>/dev/null || true
-	-gtk-update-icon-cache -f -t $(ICONROOT) 2>/dev/null || true
+	@rm -f "$(DESTDIR)$(ICONROOT)/scalable/apps/atlas-terminal.svg"
+	@if [ -z "$(DESTDIR)" ]; then \
+	  if command -v update-desktop-database >/dev/null 2>&1; then \
+	    update-desktop-database "$(APPDIR)" >/dev/null 2>&1 || true; \
+	  fi; \
+	  if command -v gtk-update-icon-cache >/dev/null 2>&1; then \
+	    gtk-update-icon-cache -f -t "$(DATADIR)/icons/hicolor" >/dev/null 2>&1 || true; \
+	  fi; \
+	fi
 
 uninstall:
-	rm -f $(HOME)/.local/bin/atlas-terminal $(HOME)/.local/share/applications/atlas-terminal.desktop "$(ICONROOT)/scalable/apps/atlas-terminal.svg"
+	rm -f "$(DESTDIR)$(BINDIR)/atlas-terminal" \
+	      "$(DESTDIR)$(APPDIR)/atlas-terminal.desktop" \
+	      "$(DESTDIR)$(ICONROOT)/scalable/apps/atlas-terminal.svg"
 	@for s in $(ICONSIZES); do \
-	  rm -f "$(ICONROOT)/$${s}x$${s}/apps/atlas-terminal.png"; \
+	  rm -f "$(DESTDIR)$(ICONROOT)/$${s}x$${s}/apps/atlas-terminal.png"; \
 	done
+	@if [ -z "$(DESTDIR)" ]; then \
+	  if command -v update-desktop-database >/dev/null 2>&1; then \
+	    update-desktop-database "$(APPDIR)" >/dev/null 2>&1 || true; \
+	  fi; \
+	  if command -v gtk-update-icon-cache >/dev/null 2>&1; then \
+	    gtk-update-icon-cache -f -t "$(DATADIR)/icons/hicolor" >/dev/null 2>&1 || true; \
+	  fi; \
+	fi
 
 .PHONY: all clean install uninstall
