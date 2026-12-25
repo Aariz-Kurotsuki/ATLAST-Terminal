@@ -59,10 +59,12 @@ rendered cell buffer, a scrollback ring and selection state.
 - **Killed jobs (`pkill` a TUI):** an app killed with SIGTERM/SIGKILL never sends the
   sequences that restore mouse reporting, cursor visibility or the alternate screen.
   `screen_settermprop_cb` records the foreground job's process group (`mode_pgid`) when a
-  mode is enabled. `term_sync_modes()` runs lazily on the next key/click/scroll (no timers,
-  zero idle cost): if that job is gone (job control group, or no children for shells without
-  job control such as dash), `term_reset_modes()` restores mouse mode, cursor, blink and
-  leaves the alternate screen, so the shell gets a clean terminal.
+  mode is enabled. `term_sync_modes()` runs before each PTY read and on key/click/scroll
+  (no timers, zero idle cost): if that job's process group is gone (or no children remain for
+  shells without job control such as dash), `term_reset_modes()` restores mouse mode, cursor
+  and blink and leaves the alternate screen. Because the check runs before the shell's
+  post-crash output is fed, the main screen returns first and the job message, prompt and
+  following output appear serially below it instead of being wiped by a late restore.
 - **Selection:** every selection gesture runs `selection_copy_if_enabled()`, which publishes the
   text to both `CLIPBOARD` and `PRIMARY` and notifies the window so it can show the “Copied” HUD.
 

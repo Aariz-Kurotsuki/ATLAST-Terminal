@@ -134,6 +134,7 @@ static gboolean term_trail_tick(gpointer data);
 static void term_clear_images(MtTerm *t);
 static void term_clear_images_screen(MtTerm *t, int mode);
 static void term_clear_images_alt(MtTerm *t);
+static void term_sync_modes(MtTerm *t);
 
 static void default_cell(VTermScreenCell *c) {
     memset(c, 0, sizeof *c);
@@ -802,6 +803,9 @@ static gboolean io_in_cb(GIOChannel *ch, GIOCondition cond, gpointer data) {
         for (;;) {
             ssize_t n = read(t->pty_fd, buf, sizeof buf);
             if (n > 0) {
+                /* Restore the main screen before the shell's post-crash
+                 * message and prompt are parsed, so they land below it. */
+                term_sync_modes(t);
                 term_feed_input(t, buf, (size_t)n);
                 activity = TRUE;
                 if (n < (ssize_t)sizeof buf) {
@@ -882,24 +886,24 @@ static gboolean shell_has_children(pid_t shell_pid) {
     return found;
 }
 
-/* Lazy guard for apps killed mid-run (pkill a TUI): the escape sequences that
- * would have restored mouse reporting never arrive. Checked on user input only,
- * so there is no polling and no idle cost. */
+/* Guard for apps killed mid-run (pkill a TUI): the escape sequences that
+ * would have restored mouse reporting never arrive. Runs before feeding PTY
+ * output and on user input (no timers, zero idle cost). Checking before PTY
+ * output restores the main screen first, so the shell's job message and next
+ * prompt appear serially below it instead of being wiped after the fact. */
 static void term_sync_modes(MtTerm *t) {
     if (!t || t->dead || t->pty_fd < 0 || t->mode_pgid <= 0) return;
     if (t->mouse_mode == VTERM_PROP_MOUSE_NONE && !t->altscreen && t->cursor_visible) {
         t->mode_pgid = 0;
         return;
     }
-    pid_t fg = tcgetpgrp(t->pty_fd);
     gboolean alive;
-    if (fg > 0 && fg == t->mode_pgid && (GPid)fg != t->pid) {
-        /* Job control: the app owns its own process group. */
-        alive = !(kill(-fg, 0) != 0 && errno == ESRCH);
-    } else if (t->mode_pgid == (int)t->pid || fg == t->pid) {
+    if (t->mode_pgid == (int)t->pid) {
         /* Shell without job control shares one group: look for any child. */
         alive = shell_has_children(t->pid);
     } else {
+        /* Job control gave the app its own process group. Checking that group
+         * (not all shell children) ignores unrelated background jobs. */
         alive = !(kill(-t->mode_pgid, 0) != 0 && errno == ESRCH);
     }
     if (alive) return;
