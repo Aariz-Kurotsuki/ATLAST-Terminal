@@ -26,7 +26,9 @@ typedef struct {
     gboolean hide_single_tab;  /* hide tab bar when only one tab */
     int window_width;
     int window_height;
-    double opacity;
+    double opacity;            /* legacy whole-window key; mirrors header opacity */
+    int header_transparency;   /* percent 0..80 for title/tab chrome only */
+    gboolean header_blur;      /* ask compositor to blur behind header chrome */
     gboolean statusline;       /* built-in statusline + resonance wave */
     char *word_chars;          /* extra characters treated as part of a word */
     MtTheme theme;

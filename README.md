@@ -21,8 +21,12 @@ no GPU pipeline — just a tiny native window with tabs, splits and a statusline
 - **ATLAS Resonance statusline** — a built-in footer showing the live working directory, git branch,
   active theme and clock, with a thin resonance wave that brightens in the accent colour
   while the terminal is producing output. (`Ctrl+Shift+B` toggles it.)
-- **Live opacity control** — `Ctrl+Shift+↑` / `Ctrl+Shift+↓` change the window's transparency
-  between 25% and 100% in 5% steps, with a floating HUD. No config reload, no restart.
+- **Header glass with compositor blur** — the tab header and search bar can turn
+  translucent (0–80%, `header_transparency` / `header_blur`) while the terminal canvas and
+  statusline stay solid. On a compositing window manager the compositor blurs behind those
+  panels; without one they stay opaque. ``Ctrl+Shift+↑`` / ``Ctrl+Shift+↓`` adjust the header
+  transparency live in 5% steps with a floating HUD. The legacy `opacity`/`alpha` key maps to
+  `header_transparency` when the new key is absent. No config reload, no restart.
 - **Terminal-only themes** — switch between `atlas`, `dracula`, `catppuccin`, `nord` and
   `gruvbox` live from menu → **Theme**. The choice applies to every ATLAS-Terminal window and
   is saved to the terminal's own config; Waybar, desktop themes and other apps are untouched.
@@ -95,7 +99,8 @@ docs/             documentation and screenshot
 - **Publishes:** `<cache>/atlas-terminal/status.json` (contract v1: `node`,
   `contract`, `version`, `present`, `pid`, `updated`, `windows`, `cwd`, `branch`,
   `theme`, `opacity`). Written only when changed, removed on exit.
-- **Hook:** read that file (dead `pid` or bad JSON = absent) for cwd/branch/theme/opacity.
+- **Hook:** read that file (dead `pid` or bad JSON = absent) for cwd/branch/theme/opacity
+  (`opacity` mirrors the header opacity, 1 − `header_transparency`/100).
 - **Consumes:** nothing external; uses its own config and built-in themes.
 - Family rules: `~/Projects/atlas-family/CONTRACT.md`.
 

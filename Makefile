@@ -1,5 +1,5 @@
 CC ?= gcc
-PKGS = gtk+-3.0 vterm pangocairo
+PKGS = gtk+-3.0 vterm pangocairo x11
 CFLAGS ?= -O2 -g
 WARN = -Wall -Wextra -Wno-unused-parameter -Wno-deprecated-declarations
 CFLAGS += $(WARN) $(shell pkg-config --cflags $(PKGS))

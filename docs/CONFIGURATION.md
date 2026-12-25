@@ -29,7 +29,9 @@ config silently falls back to defaults.
 | `statusline` | `true` | ATLAS Resonance statusline (alias `status_bar`) |
 | `window_width` | `920` | Initial width in pixels |
 | `window_height` | `620` | Initial height in pixels |
-| `opacity` | `0.72` | 0.15–1.0 window opacity (alias `alpha`; accepts `72` too) |
+| `header_transparency` | `30` | 0–80% transparency for the tab header and search bar only (trailing `%` accepted) |
+| `header_blur` | `true` | Ask the compositor to blur behind the header chrome (Boolean) |
+| `opacity` / `alpha` | `0.70` | Legacy key: maps to `header_transparency` when that key is absent (0.15–1.0, accepts `60`); mirrors header opacity |
 | `word_chars` | `/.-_` | Extra characters treated as part of a word |
 | `background` / `bg` | theme | Colour override, `#rrggbb` or `#rgb` |
 | `foreground` / `fg` | theme | Colour override |
@@ -52,7 +54,9 @@ scrollback = 8000
 padding = 12
 copy_on_select = true
 statusline = true
-opacity = 0.72
+header_transparency = 30
+header_blur = true
+# opacity = 0.70   # legacy alias for header_transparency
 
 # Optional overrides
 # background = #1e1f29

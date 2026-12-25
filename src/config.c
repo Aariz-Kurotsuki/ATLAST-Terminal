@@ -140,9 +140,13 @@ MtConfig *mt_config_load_from(const char *path) {
     cfg->hide_single_tab = FALSE;
     cfg->window_width = 920;
     cfg->window_height = 620;
-    cfg->opacity = 0.72;
+    cfg->opacity = 0.70;
+    cfg->header_transparency = 30;
+    cfg->header_blur = TRUE;
     cfg->statusline = TRUE;
 
+    gboolean has_header_trans = FALSE, has_legacy_opacity = FALSE;
+    int legacy_transparency = 0;
     gboolean has_bg = FALSE, has_fg = FALSE, has_cursor = FALSE, has_sel_bg = FALSE, has_sel_fg = FALSE;
     guint32 ov_bg = 0, ov_fg = 0, ov_cursor = 0, ov_sel_bg = 0, ov_sel_fg = 0;
     char *config_file = NULL;
@@ -195,10 +199,28 @@ MtConfig *mt_config_load_from(const char *path) {
                 int n = atoi(val); if (n >= 320 && n <= 7680) cfg->window_width = n;
             } else if (!g_ascii_strcasecmp(key, "window_height")) {
                 int n = atoi(val); if (n >= 200 && n <= 4320) cfg->window_height = n;
+            } else if (!g_ascii_strcasecmp(key, "header_transparency") && *val) {
+                char *end = NULL;
+                long n = strtol(val, &end, 10);
+                if (end != val) {
+                    if (*end == '%') end++;
+                    if (*end == 0) {
+                        if (n < 0) n = 0;
+                        if (n > 80) n = 80;
+                        cfg->header_transparency = (int)n;
+                        has_header_trans = TRUE;
+                    }
+                }
+            } else if (!g_ascii_strcasecmp(key, "header_blur")) {
+                cfg->header_blur = parse_bool(val, cfg->header_blur);
             } else if ((!g_ascii_strcasecmp(key, "opacity") || !g_ascii_strcasecmp(key, "alpha")) && *val) {
                 double d = atof(val);
                 if (d > 1.0 && d <= 100.0) d /= 100.0;
-                if (d >= 0.15 && d <= 1.0) cfg->opacity = d;
+                if (d >= 0.15 && d <= 1.0) {
+                    cfg->opacity = d;
+                    has_legacy_opacity = TRUE;
+                    legacy_transparency = (int)((1.0 - d) * 100.0 + 0.5);
+                }
             } else if (!g_ascii_strcasecmp(key, "word_chars")) {
                 g_free(cfg->word_chars); cfg->word_chars = g_strdup(val);
             } else if ((!g_ascii_strcasecmp(key, "background") || !g_ascii_strcasecmp(key, "bg")) && *val) {
@@ -217,6 +239,13 @@ MtConfig *mt_config_load_from(const char *path) {
         g_free(contents);
     }
     g_free(config_file);
+    if (!has_header_trans && has_legacy_opacity) {
+        int t = legacy_transparency;
+        if (t < 0) t = 0;
+        if (t > 80) t = 80;
+        cfg->header_transparency = t;
+    }
+    cfg->opacity = 1.0 - (double)cfg->header_transparency / 100.0;
     cfg->theme = *mt_theme_lookup(cfg->theme_name);
     if (has_bg) cfg->theme.bg = ov_bg;
     if (has_fg) cfg->theme.fg = ov_fg;

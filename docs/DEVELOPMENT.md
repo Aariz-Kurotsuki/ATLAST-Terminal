@@ -41,8 +41,9 @@ Useful checks:
   `DISPLAY=:99 xsel --clipboard --output`.
 - **Config fallback:** point `ATLAS_CONFIG` at a non-existent file and confirm
   the window still opens.
-- **Statusline/opacity:** `Ctrl+Shift+B`, `Ctrl+Shift+Up/Down`; the HUD and footer should appear
-  and the wave should pulse during output.
+- **Statusline/header glass:** `Ctrl+Shift+B`, `Ctrl+Shift+Up/Down`; the HUD and footer should
+  appear, the tab header alpha should change while the canvas stays opaque, and the wave should
+  pulse during output.
 - **Status file:** run with `ATLAS_CACHE_DIR=/tmp/at` in a tab and check
   `/tmp/at/atlas-terminal/status.json` exists, then disappears on exit.
 - **Theme menu:** open menu → **Theme**, pick `nord`; the colors and statusline update live,

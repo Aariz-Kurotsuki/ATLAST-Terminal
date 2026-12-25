@@ -3,6 +3,10 @@
 #include <gtk/gtk.h>
 #include <glib/gstdio.h>
 #include <gdk/gdkkeysyms.h>
+#ifdef GDK_WINDOWING_X11
+#include <gdk/gdkx.h>
+#include <X11/Xatom.h>
+#endif
 #include <errno.h>
 #include <fcntl.h>
 #include <string.h>
@@ -62,6 +66,7 @@ struct MtWindow {
     GList *tabs;
     GtkWidget *menu_button;
     GtkWidget *theme_buttons[5];
+    gboolean blur_region_set;
 };
 
 static const char *const THEME_NAMES[] = {
@@ -83,7 +88,8 @@ static void apply_config_to_window(MtWindow *win);
 static void update_theme_menu_labels(MtWindow *win);
 static void schedule_focus(MtTerm *term);
 static void search_update_label(MtWindow *win);
-static void install_css(const MtTheme *theme, double opacity);
+static void install_css(const MtTheme *theme, const MtConfig *cfg);
+static void update_blur_region(MtWindow *win);
 static void window_adjust_opacity(MtWindow *win, double delta);
 static void window_toggle_statusline(MtWindow *win);
 static void resonance_trigger(MtWindow *win);
@@ -250,6 +256,7 @@ static void update_tabbar_visibility(MtWindow *win) {
     gboolean show = TRUE;
     if (win->cfg && win->cfg->hide_single_tab && n <= 1) show = FALSE;
     gtk_notebook_set_show_tabs(GTK_NOTEBOOK(win->notebook), show);
+    update_blur_region(win);
 }
 
 static MtTab *tab_at_notebook_coords(MtWindow *win, double x, double y, gboolean *over_close) {
@@ -965,7 +972,8 @@ static void collect_terms_rec(GtkWidget *w, GList **out) {
 
 static void apply_config_to_window(MtWindow *win) {
     if (!win || !win->cfg) return;
-    install_css(&win->cfg->theme, win->cfg->opacity);
+    install_css(&win->cfg->theme, win->cfg);
+    update_blur_region(win);
     GList *terms = NULL;
     for (GList *l = win->tabs; l; l = l->next) {
         MtTab *tab = l->data;
@@ -1065,10 +1073,21 @@ static guint32 contrast_text(guint32 background, guint32 dark, guint32 light) {
     return cl > cd ? light : dark;
 }
 
-static void install_css(const MtTheme *theme, double opacity) {
-    if (opacity <= 0.0 || opacity > 1.0) opacity = 1.0;
-    double chrome_alpha = opacity + 0.14;
-    if (chrome_alpha > 1.0) chrome_alpha = 1.0;
+static gboolean terminal_glass_enabled(void) {
+    GdkScreen *scr = gdk_screen_get_default();
+    if (!scr) return FALSE;
+    const char *force = g_getenv("ATLAS_TERMINAL_GLASS");
+    if (force && force[0] == '1') return TRUE;
+    GdkVisual *v = gdk_screen_get_rgba_visual(scr);
+    return v && gdk_screen_is_composited(scr);
+}
+
+static void install_css(const MtTheme *theme, const MtConfig *cfg) {
+    int trans = cfg ? cfg->header_transparency : 0;
+    if (trans < 0) trans = 0;
+    if (trans > 80) trans = 80;
+    gboolean glass = terminal_glass_enabled() && trans > 0;
+    double chrome_alpha = glass ? (100.0 - (double)trans) / 100.0 : 1.0;
     guint32 bg = theme->bg, fg = theme->fg, accent = theme->cursor;
     /* Kitty-style accent tab: use the theme's ANSI blue/accent colour with a
      * contrasting foreground so active tabs are clearly readable per theme. */
@@ -1121,14 +1140,14 @@ static void install_css(const MtTheme *theme, double opacity) {
     CSS_LINE("menu menuitem:hover label { color: %s; }", hex_color(accent));
     CSS_LINE("menu menuitem:disabled label { color: %s; }", hex_color(dimfg));
     CSS_LINE("menu separator { background-color: %s; margin: 4px 6px; }", hex_color(border));
-    CSS_LINE("revealer > box { background-color: %s; border-bottom: 1px solid %s; padding: 5px 8px; }", hex_color(header), hex_color(border));
+    CSS_LINE("revealer > box { background-color: %s; border-bottom: 1px solid %s; padding: 5px 8px; }", rgba_css(header, chrome_alpha), rgba_css(border, chrome_alpha));
     CSS_LINE("revealer button { background-color: %s; color: %s; border: 1px solid %s; border-radius: 7px; box-shadow: none; padding: 3px 6px; min-height: 20px; }", hex_color(popbg), hex_color(fg), hex_color(border));
     CSS_LINE("revealer button:hover { background-color: %s; color: %s; border-color: %s; }", hex_color(pressed), hex_color(accent), hex_color(accent));
     CSS_LINE("entry.search_entry { background-color: %s; color: %s; border: 1px solid %s; border-radius: 7px; padding: 4px 8px; caret-color: %s; box-shadow: none; }", hex_color(fieldbg), hex_color(fg), hex_color(border), hex_color(accent));
     CSS_LINE("entry.search_entry:focus { border-color: %s; }", hex_color(accent));
     CSS_LINE("entry.search_entry selection { background-color: %s; color: %s; }", hex_color(theme->selection_bg), hex_color(theme->selection_fg));
     CSS_LINE("label.search_count { color: %s; font-size: 90%%; }", hex_color(dimfg));
-    CSS_LINE("box.statusline { background-color: %s; border-top: 1px solid %s; padding: 3px 10px; min-height: 22px; }", rgba_css(header, chrome_alpha), rgba_css(border, chrome_alpha));
+    CSS_LINE("box.statusline { background-color: %s; border-top: 1px solid %s; padding: 3px 10px; min-height: 22px; }", hex_color(header), hex_color(border));
     CSS_LINE("label.status-cwd { color: %s; font-size: 90%%; }", hex_color(midfg));
     CSS_LINE("label.status-branch { color: %s; font-size: 90%%; }", hex_color(accent));
     CSS_LINE("label.status-meta { color: %s; font-size: 90%%; }", hex_color(dimfg));
@@ -1141,8 +1160,97 @@ static void install_css(const MtTheme *theme, double opacity) {
         gtk_style_context_add_provider_for_screen(gdk_screen_get_default(), GTK_STYLE_PROVIDER(provider),
             GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
     }
+    const char *dump = g_getenv("ATLAS_TERMINAL_DUMP_CSS");
+    if (dump && *dump) g_file_set_contents(dump, css->str, (gssize)css->len, NULL);
     gtk_css_provider_load_from_data(provider, css->str, (gssize)css->len, NULL);
     g_string_free(css, TRUE);
+}
+
+/* Ask a compositor to blur only the tab header and visible search bar via
+ * _KDE_NET_WM_BLUR_BEHIND_REGION. The terminal canvas stays opaque. */
+static void update_blur_region(MtWindow *win) {
+#ifdef GDK_WINDOWING_X11
+    if (!win || !win->window) return;
+    GdkWindow *gw = gtk_widget_get_window(win->window);
+    if (!gw || !GDK_IS_X11_WINDOW(gw)) return;
+    Display *dpy = GDK_WINDOW_XDISPLAY(gw);
+    Window xid = GDK_WINDOW_XID(gw);
+    Atom atom = XInternAtom(dpy, "_KDE_NET_WM_BLUR_BEHIND_REGION", False);
+    if (!atom) return;
+    int trans = win->cfg ? win->cfg->header_transparency : 0;
+    gboolean hdr = terminal_glass_enabled() && win->cfg &&
+                   win->cfg->header_blur && trans > 0;
+    unsigned long rects[8];
+    int n = 0;
+    if (hdr) {
+        if (win->notebook && gtk_widget_get_mapped(win->notebook)) {
+            GtkNotebook *nb = GTK_NOTEBOOK(win->notebook);
+            int cur = gtk_notebook_get_current_page(nb);
+            GtkWidget *page = cur >= 0 ? gtk_notebook_get_nth_page(nb, cur)
+                                       : NULL;
+            int hh = 0, px = 0, py = 0;
+            if (page && gtk_widget_translate_coordinates(page, win->notebook,
+                                                         0, 0, &px, &py))
+                hh = py;
+            int nw = gtk_widget_get_allocated_width(win->notebook);
+            int x = 0, y = 0;
+            if (hh >= 2 && nw >= 2 &&
+                gtk_widget_translate_coordinates(win->notebook, win->window,
+                                                 0, 0, &x, &y)) {
+                rects[n * 4 + 0] = (unsigned long)x;
+                rects[n * 4 + 1] = (unsigned long)y;
+                rects[n * 4 + 2] = (unsigned long)nw;
+                rects[n * 4 + 3] = (unsigned long)hh;
+                n++;
+            }
+        }
+        if (win->search_revealer &&
+            gtk_widget_get_visible(win->search_revealer) &&
+            gtk_widget_get_mapped(win->search_revealer)) {
+            int w = gtk_widget_get_allocated_width(win->search_revealer);
+            int h = gtk_widget_get_allocated_height(win->search_revealer);
+            int x = 0, y = 0;
+            if (w >= 2 && h >= 2 &&
+                gtk_widget_translate_coordinates(win->search_revealer,
+                                                 win->window, 0, 0, &x, &y)) {
+                rects[n * 4 + 0] = (unsigned long)x;
+                rects[n * 4 + 1] = (unsigned long)y;
+                rects[n * 4 + 2] = (unsigned long)w;
+                rects[n * 4 + 3] = (unsigned long)h;
+                n++;
+            }
+        }
+    }
+    if (n <= 0) {
+        if (win->blur_region_set) {
+            XDeleteProperty(dpy, xid, atom);
+            XFlush(dpy);
+            win->blur_region_set = FALSE;
+        }
+        return;
+    }
+    XChangeProperty(dpy, xid, atom, XA_CARDINAL, 32, PropModeReplace,
+                    (unsigned char *)rects, n * 4);
+    XFlush(dpy);
+    win->blur_region_set = TRUE;
+#else
+    (void)win;
+#endif
+}
+
+static gboolean on_window_size_allocate(GtkWidget *widget,
+                                        GdkRectangle *allocation,
+                                        gpointer data) {
+    (void)widget;
+    (void)allocation;
+    update_blur_region(data);
+    return FALSE;
+}
+
+static void on_reveal_notify(GObject *obj, GParamSpec *pspec, gpointer data) {
+    (void)obj;
+    (void)pspec;
+    update_blur_region(data);
 }
 
 
@@ -1496,16 +1604,22 @@ static void hud_show(MtWindow *win, const char *text) {
 
 static void window_adjust_opacity(MtWindow *win, double delta) {
     if (!win || !win->cfg) return;
-    double v = win->cfg->opacity + delta;
-    if (v < 0.25) v = 0.25;
-    if (v > 1.0) v = 1.0;
-    if (fabs(v - win->cfg->opacity) < 0.001) return;
-    win->cfg->opacity = v;
+    /* Up = more opaque (less header transparency), down = more transparent. */
+    int step = delta > 0 ? -5 : 5;
+    int t = win->cfg->header_transparency + step;
+    if (t < 0) t = 0;
+    if (t > 80) t = 80;
+    if (t == win->cfg->header_transparency) return;
+    win->cfg->header_transparency = t;
+    win->cfg->opacity = 1.0 - (double)t / 100.0;
     if (win->app) {
         for (GList *l = gtk_application_get_windows(win->app); l; l = l->next) {
             MtWindow *w = g_object_get_data(G_OBJECT(l->data), "mt-window");
             if (!w || !w->cfg) continue;
-            install_css(&w->cfg->theme, w->cfg->opacity);
+            w->cfg->header_transparency = t;
+            w->cfg->opacity = 1.0 - (double)t / 100.0;
+            install_css(&w->cfg->theme, w->cfg);
+            update_blur_region(w);
             GList *terms = NULL;
             for (GList *tl = w->tabs; tl; tl = tl->next) {
                 MtTab *tab = tl->data;
@@ -1519,7 +1633,7 @@ static void window_adjust_opacity(MtWindow *win, double delta) {
         }
     }
     char buf[64];
-    g_snprintf(buf, sizeof buf, "Opacity  %d%%", (int)(v * 100.0 + 0.5));
+    g_snprintf(buf, sizeof buf, "Header opacity  %d%%", 100 - t);
     hud_show(win, buf);
 }
 
@@ -1587,6 +1701,10 @@ void mt_build_window_ui(MtWindow *win, const char *cwd) {
     gtk_box_pack_start(GTK_BOX(sbox), close, FALSE, FALSE, 0);
     gtk_container_add(GTK_CONTAINER(win->search_revealer), sbox);
     gtk_revealer_set_reveal_child(GTK_REVEALER(win->search_revealer), FALSE);
+    g_signal_connect(win->search_revealer, "notify::reveal-child",
+                     G_CALLBACK(on_reveal_notify), win);
+    g_signal_connect(win->search_revealer, "notify::child-revealed",
+                     G_CALLBACK(on_reveal_notify), win);
 
     gtk_box_pack_start(GTK_BOX(win->vbox), win->search_revealer, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(win->vbox), win->notebook, TRUE, TRUE, 0);
@@ -1739,7 +1857,7 @@ static MtWindow *create_window(GtkApplication *app, MtConfig *cfg, const char *c
     gtk_widget_set_app_paintable(win->window, TRUE);
     GdkScreen *screen = gtk_widget_get_screen(win->window);
     GdkVisual *visual = gdk_screen_get_rgba_visual(screen);
-    if (visual && gdk_screen_is_composited(screen))
+    if (visual && (gdk_screen_is_composited(screen) || terminal_glass_enabled()))
         gtk_widget_set_visual(win->window, visual);
     g_object_set_data(G_OBJECT(win->window), "mt-window", win);
     gtk_window_set_title(GTK_WINDOW(win->window), "ATLAS-Terminal");
@@ -1748,6 +1866,8 @@ static MtWindow *create_window(GtkApplication *app, MtConfig *cfg, const char *c
     win->vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     window_attach_overlay(win);
     mt_build_window_ui(win, cwd);
+    g_signal_connect(win->window, "size-allocate",
+                     G_CALLBACK(on_window_size_allocate), win);
     return win;
 }
 
@@ -1772,7 +1892,7 @@ static gboolean app_activate(GtkApplication *app, gpointer user_data) {
         cfg->theme_name = g_strdup(opt->theme);
         cfg->theme = *mt_theme_lookup(cfg->theme_name);
     }
-    install_css(&cfg->theme, cfg->opacity);
+    install_css(&cfg->theme, cfg);
     char *cwd = opt->cwd ? g_strdup(opt->cwd) : NULL;
     if (cwd) {
         char *expanded = g_canonicalize_filename(cwd, NULL);

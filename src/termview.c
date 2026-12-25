@@ -1453,11 +1453,11 @@ static void draw_cursor(MtTerm *t, cairo_t *cr) {
 static gboolean on_draw(GtkWidget *widget, cairo_t *cr, gpointer data) {
     (void)widget;
     MtTerm *t = data;
-    double alpha = (t->cfg && t->cfg->opacity > 0.0) ? t->cfg->opacity : 1.0;
-    cairo_set_source_rgba(cr,
+    /* Content stays opaque; only the header/tab chrome turns translucent. */
+    cairo_set_source_rgb(cr,
         ((t->theme.bg >> 16) & 0xff) / 255.0,
         ((t->theme.bg >> 8) & 0xff) / 255.0,
-        (t->theme.bg & 0xff) / 255.0, alpha);
+        (t->theme.bg & 0xff) / 255.0);
     cairo_paint(cr);
     draw_images(t, cr);
     if (!t->font_desc) return TRUE;
